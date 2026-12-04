@@ -35,4 +35,40 @@ public class Film
     public DateTime? last_update { get; set; }
 
     public byte[]? embeddings { get; set; }
+
+    [NotMapped]
+    public List<string> Categories { get; set; } = [];
+
+    [NotMapped]
+    public List<string> Actors { get; set; } = [];
+
+    [NotMapped]
+    public string? Language { get; set; }
+
+    public string BuildEmbeddingText(bool includeRichMetadata = false)
+    {
+        if (!includeRichMetadata)
+        {
+            return $"{title}: {description}";
+        }
+
+        var parts = new List<string> { title };
+
+        if (Categories.Count > 0)
+            parts.Add($"Genres: {string.Join(", ", Categories)}");
+
+        if (!string.IsNullOrWhiteSpace(rating))
+            parts.Add($"Rating: {rating}");
+
+        if (!string.IsNullOrWhiteSpace(description))
+            parts.Add(description);
+
+        if (Actors.Count > 0)
+            parts.Add($"Cast: {string.Join(", ", Actors.Take(6))}");
+
+        if (!string.IsNullOrWhiteSpace(special_features))
+            parts.Add($"Features: {special_features}");
+
+        return string.Join(". ", parts);
+    }
 }

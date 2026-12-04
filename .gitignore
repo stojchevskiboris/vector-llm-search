@@ -10,3 +10,7 @@ appsettings.*.json
 .vs/
 *.user
 *.suo
+user-profile.json
+watchlist-export.md
+watchlist-export.json
+search-results.md

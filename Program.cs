@@ -1,6 +1,4 @@
-﻿using System.Diagnostics;
-using Microsoft.Extensions.Configuration;
-using VectorLLM.AI;
+﻿using Microsoft.Extensions.Configuration;
 using VectorLLM.Diagnostics;
 using VectorLLM.Models;
 using VectorLLM.Services;
@@ -39,49 +37,60 @@ class Program
         }
 
         var aiSettings = Config.GetSection("AI").Get<AiSettings>() ?? new AiSettings();
-        var profileStore = new UserProfileStore();
+        string? connectionString = Config.GetConnectionString("DefaultConnection");
+        AppDbContext.DefaultConnectionString = connectionString;
+
+        await using var engine = new MovieStudioEngine();
 
         if (forceDemo)
         {
-            await LaunchDemoStudioAsync(profileStore, aiSettings);
+            engine.InitializeDemo(aiSettings: aiSettings);
+            var demoShell = new AppShell(engine);
+            await demoShell.RunAsync();
             return 0;
         }
 
         ConsoleUi.SafeClear();
         ConsoleUi.PrintBanner("Initializing Vector Engine & Sakila Catalog...");
-
-        await using var embedder = new EmbeddingEngine();
-        var index = new FilmVectorIndex();
-        AppDbContext? db = null;
+        ConsoleUi.WriteColored("\n  🔌 Connecting to SQL Server Sakila database...", ConsoleColor.Cyan);
 
         try
         {
-            db = new AppDbContext();
-            var sw = Stopwatch.StartNew();
+            bool printedProgress = false;
+            var initResult = await engine.InitializeAsync(
+                new CatalogInitializationOptions
+                {
+                    ConnectionString = connectionString,
+                    ForceDemoMode = false,
+                    FallbackToDemoOnDbError = false,
+                    AiSettings = aiSettings
+                },
+                onEmbeddingProgress: (done, total, title) =>
+                {
+                    printedProgress = true;
+                    double progress = (double)done / total;
+                    string safeTitle = title.Length > 30 ? title[..29] + "…" : title.PadRight(30);
+                    Console.Write($"\r🧠 Processing: [{new string('█', (int)(progress * 20)).PadRight(20, '░')}] {progress:P0} | {safeTitle}");
+                });
 
-            ConsoleUi.WriteColored("\n  🔌 Connecting to SQL Server Sakila database...", ConsoleColor.Cyan);
-            await db.EnsureEmbeddingsColumnAsync();
-            await Service.GenerateAndSaveEmbeddings(db, embedder);
-
-            var films = db.Films.Where(f => f.embeddings != null).ToList();
-            var enrichStats = await db.EnrichFilmMetadataAsync(films);
-
-            index.Build(films);
-            sw.Stop();
+            if (printedProgress)
+            {
+                Console.WriteLine();
+            }
 
             ConsoleUi.WriteColored(
-                $"  ✅ Loaded {index.Count:N0} films ({index.VectorDimensions}D vectors) in {sw.Elapsed.TotalMilliseconds:F0} ms.",
+                $"  ✅ Loaded {initResult.IndexedCount:N0} films ({initResult.VectorDimensions}D vectors) in {initResult.ElapsedMs:F0} ms.",
                 ConsoleColor.Green);
 
-            if (enrichStats.HasAny)
+            if (initResult.EnrichmentStats.HasAny)
             {
                 ConsoleUi.WriteColored(
-                    $"  🏷️  Sakila Metadata Enriched: {enrichStats.CategoryLinksLoaded:N0} genre links · " +
-                    $"{enrichStats.ActorLinksLoaded:N0} cast links · {enrichStats.LanguagesLoaded:N0} languages.",
+                    $"  🏷️  Sakila Metadata Enriched: {initResult.EnrichmentStats.CategoryLinksLoaded:N0} genre links · " +
+                    $"{initResult.EnrichmentStats.ActorLinksLoaded:N0} cast links · {initResult.EnrichmentStats.LanguagesLoaded:N0} languages.",
                     ConsoleColor.Cyan);
             }
 
-            var shell = new AppShell(db, embedder, index, profileStore, aiSettings, isDemoMode: false);
+            var shell = new AppShell(engine);
             await shell.RunAsync();
             return 0;
         }
@@ -94,32 +103,12 @@ class Program
             string? answer = Console.ReadLine()?.Trim().ToLowerInvariant();
             if (string.IsNullOrEmpty(answer) || answer is "y" or "yes")
             {
-                await LaunchDemoStudioAsync(profileStore, aiSettings);
+                engine.InitializeDemo(aiSettings: aiSettings);
+                var shell = new AppShell(engine);
+                await shell.RunAsync();
                 return 0;
             }
             return 1;
         }
-        finally
-        {
-            db?.Dispose();
-        }
-    }
-
-    private static async Task LaunchDemoStudioAsync(UserProfileStore profileStore, AiSettings aiSettings)
-    {
-        await using var embedder = new EmbeddingEngine(text => EmbeddingEngine.DeterministicLocalEmbed(text));
-        var demoFilms = DemoCatalogProvider.CreateCatalog(text => EmbeddingEngine.DeterministicLocalEmbed(text));
-        var index = new FilmVectorIndex();
-        index.Build(demoFilms);
-
-        var shell = new AppShell(
-            db: null,
-            embedder: embedder,
-            index: index,
-            profileStore: profileStore,
-            aiSettings: aiSettings,
-            isDemoMode: true);
-
-        await shell.RunAsync();
     }
 }

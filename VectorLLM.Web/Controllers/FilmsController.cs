@@ -1,12 +1,13 @@
 using Microsoft.AspNetCore.Mvc;
+using VectorLLM.Models;
+using VectorLLM.Services;
 using VectorLLM.Web.Models;
-using VectorLLM.Web.Services;
 
 namespace VectorLLM.Web.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-public sealed class FilmsController(MovieStudioService studio) : ControllerBase
+public sealed class FilmsController(IMovieStudioEngine engine) : ControllerBase
 {
     [HttpGet]
     public ActionResult<FilmCatalogResponse> GetFilms(
@@ -16,87 +17,54 @@ public sealed class FilmsController(MovieStudioService studio) : ControllerBase
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 24)
     {
-        page = Math.Max(1, page);
-        pageSize = Math.Clamp(pageSize, 1, 100);
-
-        var profile = studio.GetProfileSnapshot();
-        var allItems = studio.Index.Items;
-
-        IEnumerable<Film> filtered = !string.IsNullOrWhiteSpace(query)
-            ? studio.Index.FindFilmsByTitle(query, limit: Math.Max(100, allItems.Count)).Select(i => i.Film)
-            : allItems.Select(i => i.Film).OrderBy(f => f.title, StringComparer.OrdinalIgnoreCase);
-
-        if (!string.IsNullOrWhiteSpace(rating))
+        var result = engine.BrowseCatalog(new CatalogQuery
         {
-            filtered = filtered.Where(f => string.Equals(f.rating, rating.Trim(), StringComparison.OrdinalIgnoreCase));
-        }
+            Query = query,
+            Rating = rating,
+            Genre = genre,
+            Page = page,
+            PageSize = pageSize
+        });
 
-        if (!string.IsNullOrWhiteSpace(genre))
-        {
-            string g = genre.Trim();
-            filtered = filtered.Where(f =>
-                f.Categories.Any(c => c.Contains(g, StringComparison.OrdinalIgnoreCase)));
-        }
-
-        var matched = filtered.ToList();
-        var paged = matched
-            .Skip((page - 1) * pageSize)
-            .Take(pageSize)
-            .Select(f => ApiMapper.ToDto(f, profile))
-            .ToList();
-
-        var availableRatings = allItems
-            .Select(i => i.Film.rating)
-            .Where(r => !string.IsNullOrWhiteSpace(r))
-            .Select(r => r!)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(r => r)
-            .ToList();
-
-        var availableGenres = allItems
-            .SelectMany(i => i.Film.Categories)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(g => g)
-            .ToList();
-
+        var profile = engine.GetProfileSnapshot();
         return Ok(new FilmCatalogResponse(
-            Items: paged,
-            TotalCount: matched.Count,
-            Page: page,
-            PageSize: pageSize,
-            AvailableRatings: availableRatings,
-            AvailableGenres: availableGenres));
+            Items: result.Items.Select(f => ApiMapper.ToDto(f, profile)).ToList(),
+            TotalCount: result.TotalCount,
+            Page: result.Page,
+            PageSize: result.PageSize,
+            AvailableRatings: result.AvailableRatings,
+            AvailableGenres: result.AvailableGenres));
     }
 
     [HttpGet("{id:int}")]
     public ActionResult<FilmDto> GetFilmById(int id)
     {
-        if (!studio.Index.TryGetById(id, out var indexed))
+        var film = engine.GetFilmById(id);
+        if (film is null)
             return NotFound(new { message = $"Film #{id} was not found in the indexed catalog." });
 
-        var profile = studio.GetProfileSnapshot();
-        return Ok(ApiMapper.ToDto(indexed.Film, profile));
+        return Ok(ApiMapper.ToDto(film, engine.GetProfileSnapshot()));
     }
 
     [HttpGet("{id:int}/similar")]
     public ActionResult<IReadOnlyList<SearchResultDto>> GetSimilarFilms(int id, [FromQuery] int topK = 8)
     {
-        if (!studio.Index.TryGetById(id, out _))
+        if (!engine.ContainsFilm(id))
             return NotFound(new { message = $"Film #{id} was not found in the indexed catalog." });
 
-        var profile = studio.GetProfileSnapshot();
-        var results = studio.Index.FindSimilarToFilm(id, Math.Clamp(topK, 1, 25), findOpposite: false);
+        var profile = engine.GetProfileSnapshot();
+        var results = engine.FindSimilarFilms(id, topK);
         return Ok(results.Select(r => r.ToDto(profile)).ToList());
     }
 
     [HttpGet("{id:int}/opposites")]
     public ActionResult<IReadOnlyList<SearchResultDto>> GetOppositeFilms(int id, [FromQuery] int topK = 6)
     {
-        if (!studio.Index.TryGetById(id, out _))
+        if (!engine.ContainsFilm(id))
             return NotFound(new { message = $"Film #{id} was not found in the indexed catalog." });
 
-        var profile = studio.GetProfileSnapshot();
-        var results = studio.Index.FindSimilarToFilm(id, Math.Clamp(topK, 1, 25), findOpposite: true);
+        var profile = engine.GetProfileSnapshot();
+        var results = engine.FindOppositeFilms(id, topK);
         return Ok(results.Select(r => r.ToDto(profile)).ToList());
     }
 }

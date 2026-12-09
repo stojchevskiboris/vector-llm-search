@@ -2,6 +2,7 @@
   <Folder Name="/Solution Items/">
     <File Path="appsettings.json" />
   </Folder>
+  <Project Path="VectorLLM.Services/VectorLLM.Services.csproj" />
   <Project Path="VectorLLM.csproj" />
   <Project Path="VectorLLM.Web/VectorLLM.Web.csproj" />
 </Solution>

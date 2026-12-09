@@ -221,6 +221,45 @@ public static class SelfTestSuite
             return Task.CompletedTask;
         });
 
+        await RunTest("Unified MovieStudioEngine Service Layer (Search, Algebra, Group, Bridge, Exports)", async () =>
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"vectorllm_engine_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                await using var engine = new MovieStudioEngine();
+                var init = engine.InitializeDemo(
+                    profilePath: Path.Combine(tempDir, "profile.json"),
+                    aiSettings: new AiSettings { Provider = "Offline" });
+
+                Assert(init.IsDemoMode && init.IndexedCount == 24, "Engine demo init failed.");
+
+                var searchRes = await engine.SearchAsync("space adventure under 120 minutes rating:PG-13");
+                Assert(searchRes.Results.Count > 0 && searchRes.ParsedQuery.ExtractedHints.Count >= 2, "Engine search failed.");
+
+                var algRes = await engine.SolveVectorAlgebraEquationAsync("STARSHIP HORIZON + romance - horror", topK: 4);
+                Assert(algRes.Operands.Count == 3 && algRes.Results.Count > 0, "Engine vector algebra failed.");
+
+                var groupRes = await engine.BlendGroupAsync([
+                    new GroupParticipantSpec { Name = "Alex", Preference = "space starship astronaut" },
+                    new GroupParticipantSpec { Name = "Sam", Preference = "romantic love wedding" }
+                ], topK: 3);
+                Assert(groupRes.Picks.Count == 3 && groupRes.Picks[0].Film.title == "COSMIC ROMANCE", "Engine group blend failed.");
+
+                var bridgeRes = engine.BuildSemanticBridge(1, 4, 3);
+                Assert(bridgeRes is not null && bridgeRes.Steps.Count == 5, "Engine bridge failed.");
+
+                var toggle = engine.ToggleWatchlist(1);
+                Assert(toggle.IsWatchlisted, "Engine watchlist toggle failed.");
+                var export = engine.ExportWatchlist("markdown");
+                Assert(export.Content.Length > 0 && export.FileName.EndsWith(".md"), "Engine export failed.");
+            }
+            finally
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        });
+
         Console.WriteLine();
         ConsoleUi.WriteColored($"  ══════════════════════════════════════════════════════════════════", ConsoleColor.DarkCyan);
         ConsoleUi.WriteColored(

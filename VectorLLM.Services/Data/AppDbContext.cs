@@ -1,18 +1,37 @@
 ﻿using System.Data;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 
 namespace VectorLLM;
 
 public class AppDbContext : DbContext
 {
+    private readonly string? _connectionString;
+
+    /// <summary>
+    /// Optional default connection string for parameterless construction.
+    /// </summary>
+    public static string? DefaultConnectionString { get; set; }
+
     public AppDbContext()
     {
+    }
+
+    public AppDbContext(string connectionString)
+    {
+        _connectionString = connectionString;
     }
 
     public AppDbContext(DbContextOptions<AppDbContext> options)
         : base(options)
     {
+    }
+
+    public static AppDbContext Create(string connectionString)
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlServer(connectionString)
+            .Options;
+        return new AppDbContext(options);
     }
 
     public DbSet<Film> Films { get; set; } = null!;
@@ -22,8 +41,9 @@ public class AppDbContext : DbContext
         if (optionsBuilder.IsConfigured)
             return;
 
-        string connectionString = Program.Config?.GetConnectionString("DefaultConnection")
-            ?? throw new InvalidOperationException("Missing 'ConnectionStrings:DefaultConnection' in appsettings.json.");
+        string? connectionString = _connectionString ?? DefaultConnectionString;
+        if (string.IsNullOrWhiteSpace(connectionString))
+            throw new InvalidOperationException("No SQL Server connection string was provided to AppDbContext.");
 
         optionsBuilder.UseSqlServer(connectionString);
     }

@@ -1,35 +1,48 @@
-using System.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
-using VectorLLM.AI;
-using VectorLLM.Models;
+using VectorLLM.Services;
 using VectorLLM.Web.Models;
-using VectorLLM.Web.Services;
 
 namespace VectorLLM.Web.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-public sealed class AnalyticsController(MovieStudioService studio) : ControllerBase
+public sealed class AnalyticsController(IMovieStudioEngine engine) : ControllerBase
 {
     [HttpGet("status")]
     public ActionResult<EngineStatusResponse> GetStatus()
     {
-        return Ok(studio.GetEngineStatus());
+        var s = engine.GetEngineStats();
+        return Ok(new EngineStatusResponse(
+            IsReady: s.IsReady,
+            IsDemoMode: s.IsDemoMode,
+            ModeDescription: s.ModeDescription,
+            FilmCount: s.FilmCount,
+            VectorDimensions: s.VectorDimensions,
+            VectorMemoryKb: s.VectorMemoryKb,
+            QueryCacheCount: s.QueryCacheCount,
+            QueryCacheHits: s.QueryCacheHits,
+            TotalQueries: s.TotalQueries,
+            ConciergeProvider: s.ConciergeProvider,
+            HasExternalLlm: s.HasExternalLlm,
+            LikedCount: s.LikedCount,
+            DislikedCount: s.DislikedCount,
+            WatchlistCount: s.WatchlistCount,
+            SearchHistoryCount: s.SearchHistoryCount,
+            EnrichmentStats: s.EnrichmentStats,
+            RuntimeStats: s.RuntimeStats is null
+                ? null
+                : new RuntimeStatsDto(s.RuntimeStats.AverageMinutes, s.RuntimeStats.ShortestMinutes, s.RuntimeStats.LongestMinutes),
+            RatingDistribution: s.RatingDistribution.Select(b => new DistributionBucketDto(b.Label, b.Count)).ToList(),
+            GenreDistribution: s.GenreDistribution.Select(b => new DistributionBucketDto(b.Label, b.Count)).ToList()));
     }
 
     [HttpGet("clusters")]
     public ActionResult<ClusterGalaxyResponse> GetClustersAndGalaxy([FromQuery] int? k = null)
     {
-        int defaultK = studio.Index.Count < 40
-            ? Math.Min(6, Math.Max(3, studio.Index.Count / 4))
-            : Math.Clamp(studio.Index.Count / 120, 5, 8);
+        var snapshot = engine.GetClustersAndGalaxy(k);
+        var profile = engine.GetProfileSnapshot();
 
-        int requestedK = k.HasValue ? Math.Clamp(k.Value, 2, Math.Min(12, Math.Max(2, studio.Index.Count))) : defaultK;
-        var clusters = studio.GetOrComputeClusters(requestedK);
-        var galaxyPoints = SemanticAnalytics.ProjectGalaxy(clusters);
-        var profile = studio.GetProfileSnapshot();
-
-        var clusterDtos = clusters.Select((c, idx) => new MovieClusterDto(
+        var clusterDtos = snapshot.Clusters.Select((c, idx) => new MovieClusterDto(
             ClusterId: idx,
             Label: c.Label,
             TopKeywords: c.TopKeywords,
@@ -38,7 +51,7 @@ public sealed class AnalyticsController(MovieStudioService studio) : ControllerB
             Cohesion: c.Cohesion,
             RepresentativeFilms: c.RepresentativeFilms.Select(f => ApiMapper.ToDto(f, profile)).ToList())).ToList();
 
-        var pointDtos = galaxyPoints.Select(p => new GalaxyPointDto(
+        var pointDtos = snapshot.GalaxyPoints.Select(p => new GalaxyPointDto(
             FilmId: p.Film.film_id,
             Title: p.Film.title,
             Rating: p.Film.rating,
@@ -48,7 +61,7 @@ public sealed class AnalyticsController(MovieStudioService studio) : ControllerB
             X: p.X,
             Y: p.Y)).ToList();
 
-        return Ok(new ClusterGalaxyResponse(requestedK, clusterDtos, pointDtos));
+        return Ok(new ClusterGalaxyResponse(snapshot.RequestedK, clusterDtos, pointDtos));
     }
 
     [HttpGet("clusters/{clusterId:int}")]
@@ -57,63 +70,35 @@ public sealed class AnalyticsController(MovieStudioService studio) : ControllerB
         [FromQuery] int? k = null,
         [FromQuery] int limit = 20)
     {
-        int defaultK = studio.Index.Count < 40
-            ? Math.Min(6, Math.Max(3, studio.Index.Count / 4))
-            : Math.Clamp(studio.Index.Count / 120, 5, 8);
-
-        int requestedK = k.HasValue ? Math.Clamp(k.Value, 2, Math.Min(12, Math.Max(2, studio.Index.Count))) : defaultK;
-        var clusters = studio.GetOrComputeClusters(requestedK);
-
-        if (clusterId < 0 || clusterId >= clusters.Count)
+        var detail = engine.GetClusterMembers(clusterId, k, limit);
+        if (detail is null)
             return NotFound(new { message = $"Cluster #{clusterId} not found." });
 
-        var cluster = clusters[clusterId];
-        var profile = studio.GetProfileSnapshot();
-
-        var members = cluster.Members
-            .Select(m =>
-            {
-                float sim = VectorMath.Dot(m.NormalizedVector, cluster.Centroid);
-                return new SearchResult
-                {
-                    Film = m.Film,
-                    FinalScore = sim,
-                    SemanticScore = sim,
-                    Reason = $"Cluster cohesion match · Keywords: {string.Join(", ", cluster.TopKeywords.Take(3))}"
-                };
-            })
-            .OrderByDescending(r => r.FinalScore)
-            .Take(Math.Clamp(limit, 1, 100))
-            .Select(r => r.ToDto(profile))
-            .ToList();
-
+        var profile = engine.GetProfileSnapshot();
         var clusterDto = new MovieClusterDto(
-            ClusterId: clusterId,
-            Label: cluster.Label,
-            TopKeywords: cluster.TopKeywords,
-            TopGenres: cluster.TopGenres,
-            MemberCount: cluster.Members.Count,
-            Cohesion: cluster.Cohesion,
-            RepresentativeFilms: cluster.RepresentativeFilms.Select(f => ApiMapper.ToDto(f, profile)).ToList());
+            ClusterId: detail.ClusterId,
+            Label: detail.Cluster.Label,
+            TopKeywords: detail.Cluster.TopKeywords,
+            TopGenres: detail.Cluster.TopGenres,
+            MemberCount: detail.Cluster.Members.Count,
+            Cohesion: detail.Cluster.Cohesion,
+            RepresentativeFilms: detail.Cluster.RepresentativeFilms.Select(f => ApiMapper.ToDto(f, profile)).ToList());
 
-        return Ok(new ClusterDetailResponse(clusterDto, members));
+        return Ok(new ClusterDetailResponse(
+            clusterDto,
+            detail.Members.Select(r => r.ToDto(profile)).ToList()));
     }
 
     [HttpGet("plot-twins")]
     public ActionResult<PlotTwinsResponse> GetPlotTwins([FromQuery] int topK = 8)
     {
-        var sw = Stopwatch.StartNew();
-        var pairs = SemanticAnalytics.FindClosestPairs(studio.Index, Math.Clamp(topK, 1, 30));
-        sw.Stop();
-
-        var profile = studio.GetProfileSnapshot();
-        long n = studio.Index.Count;
-        long pairsScanned = n * (n - 1) / 2;
+        var twins = engine.FindPlotTwins(topK);
+        var profile = engine.GetProfileSnapshot();
 
         return Ok(new PlotTwinsResponse(
-            PairsScanned: pairsScanned,
-            ElapsedMs: Math.Round(sw.Elapsed.TotalMilliseconds, 2),
-            Pairs: pairs.Select(p => new DuplicatePairDto(
+            PairsScanned: twins.PairsScanned,
+            ElapsedMs: twins.ElapsedMs,
+            Pairs: twins.Pairs.Select(p => new DuplicatePairDto(
                 ApiMapper.ToDto(p.FilmA, profile),
                 ApiMapper.ToDto(p.FilmB, profile),
                 p.Similarity)).ToList()));
@@ -122,16 +107,14 @@ public sealed class AnalyticsController(MovieStudioService studio) : ControllerB
     [HttpPost("benchmark")]
     public ActionResult<SimdBenchmarkResponse> RunBenchmark([FromQuery] int iterations = 250)
     {
-        int clamped = Math.Clamp(iterations, 10, 2000);
-        var (qps, avgMs, scanned) = SemanticAnalytics.RunSimdBenchmark(studio.Index, clamped);
-
+        var bench = engine.RunSimdBenchmark(iterations);
         return Ok(new SimdBenchmarkResponse(
-            Iterations: clamped,
-            VectorsScanned: scanned,
-            AvgLatencyMs: Math.Round(avgMs, 4),
-            QueriesPerSecond: Math.Round(qps, 1),
-            QueryCacheHits: studio.Embedder.CacheHits,
-            TotalQueries: studio.Embedder.TotalQueries));
+            Iterations: bench.Iterations,
+            VectorsScanned: bench.VectorsScanned,
+            AvgLatencyMs: bench.AvgLatencyMs,
+            QueriesPerSecond: bench.QueriesPerSecond,
+            QueryCacheHits: bench.QueryCacheHits,
+            TotalQueries: bench.TotalQueries));
     }
 
     [HttpPost("reembed")]
@@ -139,8 +122,8 @@ public sealed class AnalyticsController(MovieStudioService studio) : ControllerB
     {
         try
         {
-            var result = await studio.ReembedCatalogAsync(cancellationToken);
-            return Ok(result);
+            var res = await engine.ReembedCatalogAsync(cancellationToken: cancellationToken);
+            return Ok(new ReembedResponse(res.UpdatedCount, res.TotalIndexed, res.ElapsedMs, res.Message));
         }
         catch (InvalidOperationException ex)
         {

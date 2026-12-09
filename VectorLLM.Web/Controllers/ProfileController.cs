@@ -1,78 +1,64 @@
 using Microsoft.AspNetCore.Mvc;
+using VectorLLM.Services;
 using VectorLLM.Web.Models;
-using VectorLLM.Web.Services;
 
 namespace VectorLLM.Web.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-public sealed class ProfileController(MovieStudioService studio) : ControllerBase
+public sealed class ProfileController(IMovieStudioEngine engine) : ControllerBase
 {
     [HttpGet]
     public ActionResult<ProfileResponse> GetProfile()
     {
-        var profile = studio.GetProfileSnapshot();
-
-        List<FilmDto> Resolve(IEnumerable<int> ids)
-        {
-            var list = new List<FilmDto>();
-            foreach (int id in ids)
-            {
-                if (studio.Index.TryGetById(id, out var item))
-                    list.Add(ApiMapper.ToDto(item.Film, profile));
-            }
-            return list;
-        }
+        var profile = engine.GetProfileSnapshot();
+        var resolved = engine.GetResolvedProfile();
 
         return Ok(new ProfileResponse(
-            LikedFilms: Resolve(profile.LikedFilmIds),
-            DislikedFilms: Resolve(profile.DislikedFilmIds),
-            WatchlistFilms: Resolve(profile.WatchlistFilmIds),
-            SearchHistory: profile.SearchHistory,
-            LastUpdatedUtc: profile.LastUpdatedUtc));
+            LikedFilms: resolved.LikedFilms.Select(f => ApiMapper.ToDto(f, profile)).ToList(),
+            DislikedFilms: resolved.DislikedFilms.Select(f => ApiMapper.ToDto(f, profile)).ToList(),
+            WatchlistFilms: resolved.WatchlistFilms.Select(f => ApiMapper.ToDto(f, profile)).ToList(),
+            SearchHistory: resolved.SearchHistory,
+            LastUpdatedUtc: resolved.LastUpdatedUtc));
     }
 
     [HttpPost("likes/{filmId:int}/toggle")]
     public ActionResult<ProfileToggleResponse> ToggleLike(int filmId)
     {
-        if (!studio.Index.TryGetById(filmId, out _))
+        if (!engine.ContainsFilm(filmId))
             return NotFound(new { message = $"Film #{filmId} was not found." });
 
-        return Ok(studio.ToggleLike(filmId));
+        var res = engine.ToggleLike(filmId);
+        return Ok(new ProfileToggleResponse(res.FilmId, res.Action, res.IsActive, res.IsLiked, res.IsDisliked, res.IsWatchlisted));
     }
 
     [HttpPost("dislikes/{filmId:int}/toggle")]
     public ActionResult<ProfileToggleResponse> ToggleDislike(int filmId)
     {
-        if (!studio.Index.TryGetById(filmId, out _))
+        if (!engine.ContainsFilm(filmId))
             return NotFound(new { message = $"Film #{filmId} was not found." });
 
-        return Ok(studio.ToggleDislike(filmId));
+        var res = engine.ToggleDislike(filmId);
+        return Ok(new ProfileToggleResponse(res.FilmId, res.Action, res.IsActive, res.IsLiked, res.IsDisliked, res.IsWatchlisted));
     }
 
     [HttpPost("watchlist/{filmId:int}/toggle")]
     public ActionResult<ProfileToggleResponse> ToggleWatchlist(int filmId)
     {
-        if (!studio.Index.TryGetById(filmId, out _))
+        if (!engine.ContainsFilm(filmId))
             return NotFound(new { message = $"Film #{filmId} was not found." });
 
-        return Ok(studio.ToggleWatchlist(filmId));
+        var res = engine.ToggleWatchlist(filmId);
+        return Ok(new ProfileToggleResponse(res.FilmId, res.Action, res.IsActive, res.IsLiked, res.IsDisliked, res.IsWatchlisted));
     }
 
     [HttpGet("watchlist/export")]
     public IActionResult ExportWatchlist([FromQuery] string format = "markdown")
     {
-        var profile = studio.GetProfileSnapshot();
-        var films = profile.WatchlistFilmIds
-            .Select(id => studio.Index.TryGetById(id, out var item) ? item.Film : null)
-            .Where(f => f is not null)
-            .Cast<Film>()
-            .ToList();
-
-        if (films.Count == 0)
+        if (engine.GetProfileSnapshot().WatchlistFilmIds.Count == 0)
             return BadRequest(new { message = "Your watchlist is empty." });
 
-        var (bytes, contentType, fileName) = studio.BuildExportFile("My AI Movie Watchlist", films, format, "watchlist-export");
-        return File(bytes, contentType, fileName);
+        var export = engine.ExportWatchlist(format);
+        return File(export.Content, export.ContentType, export.FileName);
     }
 }

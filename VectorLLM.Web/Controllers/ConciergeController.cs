@@ -1,17 +1,21 @@
 using Microsoft.AspNetCore.Mvc;
+using VectorLLM.Services;
 using VectorLLM.Web.Models;
-using VectorLLM.Web.Services;
 
 namespace VectorLLM.Web.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-public sealed class ConciergeController(MovieStudioService studio) : ControllerBase
+public sealed class ConciergeController(IMovieStudioEngine engine) : ControllerBase
 {
     [HttpGet("status")]
     public ActionResult<ConciergeStatusResponse> GetStatus()
     {
-        return Ok(studio.GetConciergeStatus());
+        var status = engine.GetConciergeStatus();
+        return Ok(new ConciergeStatusResponse(
+            status.ActiveProviderDescription,
+            status.HasExternalLlm,
+            status.ActiveSessionCount));
     }
 
     [HttpPost("chat")]
@@ -24,14 +28,22 @@ public sealed class ConciergeController(MovieStudioService studio) : ControllerB
             ? "default"
             : request.SessionId.Trim();
 
-        var response = await studio.SendConciergeMessageAsync(sessionId, request.Message);
-        return Ok(response);
+        var turn = await engine.SendConciergeMessageAsync(sessionId, request.Message);
+        var profile = engine.GetProfileSnapshot();
+
+        return Ok(new ConciergeChatResponse(
+            SessionId: sessionId,
+            AssistantReply: turn.AssistantReply,
+            GroundedFilms: turn.GroundedFilms.Select(r => r.ToDto(profile)).ToList(),
+            UsedExternalLlm: turn.UsedExternalLlm,
+            ModeLabel: turn.ModeLabel,
+            ActiveSteeringNotes: turn.ActiveSteeringNotes));
     }
 
     [HttpPost("reset")]
     public async Task<IActionResult> Reset([FromBody] ConciergeResetRequest? request = null)
     {
-        await studio.ResetConciergeSessionAsync(request?.SessionId);
+        await engine.ResetConciergeSessionAsync(request?.SessionId ?? "default");
         return Ok(new { message = "Conversation memory and vector context reset." });
     }
 }

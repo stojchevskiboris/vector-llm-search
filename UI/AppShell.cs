@@ -1,45 +1,26 @@
-using System.Diagnostics;
-using VectorLLM.AI;
 using VectorLLM.Models;
 using VectorLLM.Services;
 
 namespace VectorLLM.UI;
 
 /// <summary>
-/// Interactive terminal studio orchestrating all AI Movie Search & Discovery features.
+/// Interactive terminal studio delegating all search, AI, discovery, profile,
+/// analytics, and export logic to the shared <see cref="IMovieStudioEngine"/>.
 /// </summary>
 public sealed class AppShell
 {
-    private readonly AppDbContext? _db;
-    private readonly EmbeddingEngine _embedder;
-    private readonly FilmVectorIndex _index;
-    private readonly UserProfileStore _profileStore;
-    private readonly RagConcierge _concierge;
-    private readonly AiSettings _aiSettings;
-    private readonly bool _isDemoMode;
+    private const string ConsoleSessionId = "console";
+    private readonly IMovieStudioEngine _engine;
     private readonly SearchFilter _defaultFilter;
-    private List<MovieCluster>? _cachedClusters;
 
-    public AppShell(
-        AppDbContext? db,
-        EmbeddingEngine embedder,
-        FilmVectorIndex index,
-        UserProfileStore profileStore,
-        AiSettings aiSettings,
-        bool isDemoMode)
+    public AppShell(IMovieStudioEngine engine)
     {
-        _db = db;
-        _embedder = embedder;
-        _index = index;
-        _profileStore = profileStore;
-        _aiSettings = aiSettings;
-        _isDemoMode = isDemoMode;
+        _engine = engine;
         _defaultFilter = new SearchFilter
         {
-            TopK = Math.Clamp(aiSettings.DefaultTopK, 3, 20),
+            TopK = Math.Clamp(engine.AiSettings.DefaultTopK, 3, 20),
             Mode = SearchMode.Hybrid
         };
-        _concierge = new RagConcierge(_index, _embedder, _profileStore.Profile, _aiSettings);
     }
 
     public async Task RunAsync()
@@ -48,11 +29,7 @@ public sealed class AppShell
         while (!exit)
         {
             ConsoleUi.SafeClear();
-            string modeTag = _isDemoMode
-                ? "Demo Mode · 24 Curated Films · Zero-Setup Offline AI"
-                : $"SQL Server Sakila · {_index.Count:N0} Indexed Vectors ({_index.VectorDimensions}D)";
-            ConsoleUi.PrintBanner(modeTag);
-
+            ConsoleUi.PrintBanner(_engine.ModeDescription);
             PrintStatusStrip();
 
             Console.WriteLine();
@@ -75,33 +52,15 @@ public sealed class AppShell
 
             switch (choice)
             {
-                case "1":
-                    await RunHybridSearchStudioAsync();
-                    break;
-                case "2":
-                    await RunConciergeStudioAsync();
-                    break;
-                case "3":
-                    await RunVectorAlgebraStudioAsync();
-                    break;
-                case "4":
-                    await RunGroupMovieNightStudioAsync();
-                    break;
-                case "5":
-                    await RunSemanticBridgeStudioAsync();
-                    break;
-                case "6":
-                    await RunForYouStudioAsync();
-                    break;
-                case "7":
-                    await RunClusterGalaxyStudioAsync();
-                    break;
-                case "8":
-                    await RunProfileStudioAsync();
-                    break;
-                case "9":
-                    await RunAnalyticsAndEngineStudioAsync();
-                    break;
+                case "1": await RunHybridSearchStudioAsync(); break;
+                case "2": await RunConciergeStudioAsync(); break;
+                case "3": await RunVectorAlgebraStudioAsync(); break;
+                case "4": await RunGroupMovieNightStudioAsync(); break;
+                case "5": await RunSemanticBridgeStudioAsync(); break;
+                case "6": await RunForYouStudioAsync(); break;
+                case "7": await RunClusterGalaxyStudioAsync(); break;
+                case "8": await RunProfileStudioAsync(); break;
+                case "9": await RunAnalyticsAndEngineStudioAsync(); break;
                 case "q":
                 case "quit":
                 case "exit":
@@ -119,14 +78,14 @@ public sealed class AppShell
 
     private void PrintStatusStrip()
     {
-        var p = _profileStore.Profile;
+        var stats = _engine.GetEngineStats();
         Console.WriteLine();
         ConsoleUi.WriteColored(
-            $"  📊 Indexed: {_index.Count:N0} films ({_index.VectorDimensions}D)  |  " +
-            $"👍 {p.LikedFilmIds.Count}  👎 {p.DislikedFilmIds.Count}  🔖 {p.WatchlistFilmIds.Count}  |  " +
-            $"⚡ Cache: {_embedder.CacheCount} queries",
+            $"  📊 Indexed: {stats.FilmCount:N0} films ({stats.VectorDimensions}D)  |  " +
+            $"👍 {stats.LikedCount}  👎 {stats.DislikedCount}  🔖 {stats.WatchlistCount}  |  " +
+            $"⚡ Cache: {stats.QueryCacheCount} queries",
             ConsoleColor.DarkGray);
-        ConsoleUi.WriteColored($"  🤖 Concierge: {_concierge.ActiveProviderDescription}", ConsoleColor.DarkGray);
+        ConsoleUi.WriteColored($"  🤖 Concierge: {stats.ConciergeProvider}", ConsoleColor.DarkGray);
     }
 
     private static void PrintMenuRow(string key, string title, string desc)
@@ -182,28 +141,14 @@ public sealed class AppShell
                 continue;
             }
 
-            var parsed = QueryFilterParser.Parse(input, filter);
-            var sw = Stopwatch.StartNew();
+            var execution = await _engine.SearchAsync(input, filter, recordHistory: true);
+            var parsed = execution.ParsedQuery;
 
-            float[]? queryVec = parsed.EffectiveFilter.Mode == SearchMode.Lexical
-                ? null
-                : await _embedder.EmbedNormalizedAsync(parsed.CleanSemanticQuery);
-
-            var excluded = parsed.EffectiveFilter.ExcludeDisliked ? _profileStore.Profile.DislikedFilmIds : null;
-            var results = _index.Search(parsed.CleanSemanticQuery, queryVec, parsed.EffectiveFilter, excluded);
-            sw.Stop();
-
-            _profileStore.RecordSearch(
-                input,
-                parsed.EffectiveFilter.Mode,
-                results.Count,
-                results.FirstOrDefault()?.Film.title);
-
-            string subtitle = $"Query: \"{parsed.CleanSemanticQuery}\" · {parsed.EffectiveFilter.Mode} · {sw.Elapsed.TotalMilliseconds:F1} ms";
+            string subtitle = $"Query: \"{parsed.CleanSemanticQuery}\" · {parsed.EffectiveFilter.Mode} · {execution.ElapsedMs:F1} ms";
             if (parsed.ExtractedHints.Count > 0)
                 subtitle += $" · Auto-filters: {string.Join(", ", parsed.ExtractedHints)}";
 
-            await BrowseResultsAsync($"SEARCH RESULTS ({results.Count})", subtitle, results);
+            await BrowseResultsAsync($"SEARCH RESULTS ({execution.Results.Count})", subtitle, execution.Results);
         }
     }
 
@@ -251,10 +196,12 @@ public sealed class AppShell
     // =========================================================================
     private async Task RunConciergeStudioAsync()
     {
+        var conciergeStatus = _engine.GetConciergeStatus();
+
         ConsoleUi.SafeClear();
         ConsoleUi.PrintSectionHeader(
             "🤖 AI MOVIE CONCIERGE (RAG CHAT)",
-            _concierge.ActiveProviderDescription);
+            conciergeStatus.ActiveProviderDescription);
 
         ConsoleUi.WriteColored("  Chat naturally and refine across turns! Examples:", ConsoleColor.Gray);
         ConsoleUi.WriteColored("    You > \"I want a suspenseful sci-fi movie\"", ConsoleColor.DarkGray);
@@ -276,33 +223,34 @@ public sealed class AppShell
 
             if (message.Equals("reset", StringComparison.OrdinalIgnoreCase))
             {
-                _concierge.ResetConversation();
+                await _engine.ResetConciergeSessionAsync(ConsoleSessionId);
                 ConsoleUi.WriteColored("  🔄 Conversation memory and vector context reset.\n", ConsoleColor.Yellow);
                 continue;
             }
 
-            if (int.TryParse(message, out int pickIdx) && pickIdx >= 1 && pickIdx <= _concierge.LastResults.Count)
+            var lastResults = _engine.GetConciergeLastResults(ConsoleSessionId);
+            if (int.TryParse(message, out int pickIdx) && pickIdx >= 1 && pickIdx <= lastResults.Count)
             {
-                await ShowFilmDetailsAsync(_concierge.LastResults[pickIdx - 1].Film);
+                await ShowFilmDetailsAsync(lastResults[pickIdx - 1].Film);
                 continue;
             }
 
             ConsoleUi.WriteColored("\n  CineMind > ", ConsoleColor.Cyan, newline: false);
             bool streamed = false;
-            var response = await _concierge.SendMessageAsync(message, token =>
+            var response = await _engine.SendConciergeMessageAsync(ConsoleSessionId, message, token =>
             {
                 if (!streamed)
                 {
                     Console.WriteLine();
                     streamed = true;
                 }
-                if (_concierge.HasExternalLlm)
+                if (conciergeStatus.HasExternalLlm)
                 {
                     Console.Write(token);
                 }
             });
 
-            if (!_concierge.HasExternalLlm || !response.UsedExternalLlm)
+            if (!conciergeStatus.HasExternalLlm || !response.UsedExternalLlm)
             {
                 ConsoleUi.WriteWrapped(response.AssistantReply, indent: 4, color: ConsoleColor.White);
             }
@@ -346,91 +294,26 @@ public sealed class AppShell
         string? equation = Console.ReadLine()?.Trim();
         if (string.IsNullOrWhiteSpace(equation)) return;
 
-        var parsedTerms = ParseAlgebraEquation(equation);
-        if (parsedTerms.Count == 0)
+        var execution = await _engine.SolveVectorAlgebraEquationAsync(equation, topK: 8);
+        if (execution.Operands.Count == 0)
         {
             ConsoleUi.WriteColored("  ⚠️ Could not parse equation terms.", ConsoleColor.Red);
             ConsoleUi.WaitForKey();
             return;
         }
 
-        var resolved = new List<VectorAlgebraTerm>();
         ConsoleUi.WriteColored("\n  🔬 Resolving vector operands:", ConsoleColor.Yellow);
-
-        foreach (var (sign, rawTerm) in parsedTerms)
+        foreach (var op in execution.Operands)
         {
-            var titleMatches = _index.FindFilmsByTitle(rawTerm, limit: 3);
-            IndexedFilm? exactOrStrong = titleMatches.FirstOrDefault(m =>
-                m.Film.title.Equals(rawTerm, StringComparison.OrdinalIgnoreCase) ||
-                (rawTerm.Length >= 5 && m.Film.title.Contains(rawTerm, StringComparison.OrdinalIgnoreCase)));
-
-            string signStr = sign >= 0 ? "+" : "-";
-            if (exactOrStrong is not null)
-            {
-                resolved.Add(new VectorAlgebraTerm
-                {
-                    Label = exactOrStrong.Film.title,
-                    Weight = sign,
-                    NormalizedVector = exactOrStrong.NormalizedVector,
-                    SourceFilmId = exactOrStrong.Film.film_id
-                });
-                ConsoleUi.WriteColored($"    {signStr} [FILM]    {exactOrStrong.Film.title}", sign >= 0 ? ConsoleColor.Green : ConsoleColor.Red);
-            }
-            else
-            {
-                var vec = await _embedder.EmbedNormalizedAsync(rawTerm);
-                resolved.Add(new VectorAlgebraTerm
-                {
-                    Label = $"\"{rawTerm}\"",
-                    Weight = sign,
-                    NormalizedVector = vec
-                });
-                ConsoleUi.WriteColored($"    {signStr} [CONCEPT] \"{rawTerm}\"", sign >= 0 ? ConsoleColor.Cyan : ConsoleColor.Magenta);
-            }
+            string signStr = op.Weight >= 0 ? "+" : "-";
+            string kind = op.IsFilm ? "[FILM]   " : "[CONCEPT]";
+            var color = op.IsFilm
+                ? (op.Weight >= 0 ? ConsoleColor.Green : ConsoleColor.Red)
+                : (op.Weight >= 0 ? ConsoleColor.Cyan : ConsoleColor.Magenta);
+            ConsoleUi.WriteColored($"    {signStr} {kind} {op.Label}", color);
         }
 
-        var results = SemanticAnalytics.SolveVectorEquation(_index, resolved, topK: 8);
-        string eqSummary = string.Join(" ", resolved.Select((t, i) =>
-            $"{(i == 0 && t.Weight >= 0 ? "" : t.Weight >= 0 ? "+ " : "- ")}{t.Label}"));
-
-        await BrowseResultsAsync("VECTOR EQUATION RESULTS", $"Equation: {eqSummary}", results);
-    }
-
-    private static List<(float Weight, string Term)> ParseAlgebraEquation(string input)
-    {
-        var result = new List<(float Weight, string Term)>();
-        float currentSign = 1.0f;
-        var buffer = new System.Text.StringBuilder();
-
-        for (int i = 0; i < input.Length; i++)
-        {
-            char c = input[i];
-            bool isOperator = (c == '+' || c == '-') &&
-                              (i == 0 || char.IsWhiteSpace(input[i - 1])) &&
-                              (i + 1 < input.Length && (char.IsWhiteSpace(input[i + 1]) || input[i + 1] == '"'));
-
-            if (isOperator)
-            {
-                Flush(buffer, currentSign, result);
-                currentSign = c == '+' ? 1.0f : -0.85f;
-            }
-            else
-            {
-                buffer.Append(c);
-            }
-        }
-        Flush(buffer, currentSign, result);
-        return result;
-
-        static void Flush(System.Text.StringBuilder sb, float weight, List<(float, string)> list)
-        {
-            string term = sb.ToString().Trim().Trim('"', '\'');
-            sb.Clear();
-            if (!string.IsNullOrWhiteSpace(term))
-            {
-                list.Add((weight, term));
-            }
-        }
+        await BrowseResultsAsync("VECTOR EQUATION RESULTS", $"Equation: {execution.EquationSummary}", execution.Results);
     }
 
     // =========================================================================
@@ -443,7 +326,7 @@ public sealed class AppShell
             "🍿 GROUP MOVIE NIGHT BLENDER (MAX-MIN FAIRNESS)",
             "Enter 2 to 5 people's moods or favorite titles — we optimize so NOBODY hates the pick!");
 
-        var participants = new List<(string Name, float[] Vector)>();
+        var participants = new List<GroupParticipantSpec>();
 
         for (int p = 1; p <= 5; p++)
         {
@@ -463,31 +346,23 @@ public sealed class AppShell
                 continue;
             }
 
-            var match = _index.FindFilmsByTitle(pref, 1).FirstOrDefault(f =>
-                f.Film.title.Equals(pref, StringComparison.OrdinalIgnoreCase));
-
-            float[] vec = match is not null
-                ? match.NormalizedVector
-                : await _embedder.EmbedNormalizedAsync(pref);
-
-            participants.Add((name, vec));
-            ConsoleUi.WriteColored($"     ✓ Locked in {name}'s taste vector.", ConsoleColor.Green);
+            participants.Add(new GroupParticipantSpec { Name = name, Preference = pref });
+            ConsoleUi.WriteColored($"     ✓ Added {name}'s preference.", ConsoleColor.Green);
         }
 
-        if (participants.Count < 2) return;
-
-        var groupMatches = SemanticAnalytics.FindFairGroupMatches(_index, participants, topK: 6);
+        var blended = await _engine.BlendGroupAsync(participants, topK: 6);
+        if (blended.Picks.Count == 0) return;
 
         while (true)
         {
             ConsoleUi.SafeClear();
             ConsoleUi.PrintSectionHeader(
                 "🍿 FAIR GROUP MOVIE NIGHT PICKS",
-                $"Balanced across: {string.Join(", ", participants.Select(p => p.Name))}");
+                $"Balanced across: {string.Join(", ", blended.Participants)}");
 
-            for (int i = 0; i < groupMatches.Count; i++)
+            for (int i = 0; i < blended.Picks.Count; i++)
             {
-                var g = groupMatches[i];
+                var g = blended.Picks[i];
                 Console.Write($"  [{i + 1}] ");
                 ConsoleUi.WriteColored(g.Film.title, i == 0 ? ConsoleColor.Green : ConsoleColor.Yellow, newline: false);
                 ConsoleUi.WriteColored($" ({g.Film.rating ?? "N/A"}, {g.Film.length ?? 0}m)  Fairness: {g.FairnessScore:P1}  (Avg {g.AverageScore:P0} · Floor {g.MinParticipantScore:P0})", ConsoleColor.Cyan);
@@ -500,9 +375,9 @@ public sealed class AppShell
             string? input = Console.ReadLine()?.Trim();
             if (string.IsNullOrWhiteSpace(input)) return;
 
-            if (int.TryParse(input, out int idx) && idx >= 1 && idx <= groupMatches.Count)
+            if (int.TryParse(input, out int idx) && idx >= 1 && idx <= blended.Picks.Count)
             {
-                await ShowFilmDetailsAsync(groupMatches[idx - 1].Film);
+                await ShowFilmDetailsAsync(blended.Picks[idx - 1].Film);
             }
         }
     }
@@ -527,19 +402,20 @@ public sealed class AppShell
         string? stepsRaw = Console.ReadLine()?.Trim();
         int steps = int.TryParse(stepsRaw, out int parsedSteps) ? Math.Clamp(parsedSteps, 1, 7) : 3;
 
-        var bridge = SemanticAnalytics.BuildSemanticBridge(_index, startFilm.film_id, endFilm.film_id, steps);
+        var result = _engine.BuildSemanticBridge(startFilm.film_id, endFilm.film_id, steps);
+        if (result is null) return;
 
         while (true)
         {
             ConsoleUi.SafeClear();
             ConsoleUi.PrintSectionHeader(
-                $"🌉 SEMANTIC BRIDGE: {startFilm.title} → {endFilm.title}",
+                $"🌉 SEMANTIC BRIDGE: {result.StartFilm.title} → {result.EndFilm.title}",
                 "Watch plot themes smoothly morph across embedding space");
 
-            for (int i = 0; i < bridge.Count; i++)
+            for (int i = 0; i < result.Steps.Count; i++)
             {
-                var step = bridge[i];
-                string badge = i == 0 ? "START" : i == bridge.Count - 1 ? "GOAL " : $"HOP {i}";
+                var step = result.Steps[i];
+                string badge = i == 0 ? "START" : i == result.Steps.Count - 1 ? "GOAL " : $"HOP {i}";
                 var color = step.IsEndpoint ? ConsoleColor.Yellow : ConsoleColor.Cyan;
 
                 if (i > 0)
@@ -558,9 +434,9 @@ public sealed class AppShell
             string? input = Console.ReadLine()?.Trim();
             if (string.IsNullOrWhiteSpace(input)) return;
 
-            if (int.TryParse(input, out int idx) && idx >= 1 && idx <= bridge.Count)
+            if (int.TryParse(input, out int idx) && idx >= 1 && idx <= result.Steps.Count)
             {
-                await ShowFilmDetailsAsync(bridge[idx - 1].Film);
+                await ShowFilmDetailsAsync(result.Steps[idx - 1].Film);
             }
         }
     }
@@ -579,7 +455,8 @@ public sealed class AppShell
                 serendipity ? "🎲 SERENDIPITY ('BREAK MY BUBBLE')" : "❤️ FOR YOU — PERSONAL AI RECOMMENDER",
                 "Powered by Rocchio Relevance Feedback on your Likes (👍) & Dislikes (👎)");
 
-            if (_profileStore.Profile.LikedFilmIds.Count == 0)
+            var profile = _engine.GetProfileSnapshot();
+            if (profile.LikedFilmIds.Count == 0)
             {
                 ConsoleUi.WriteColored("  You haven't liked any movies yet!", ConsoleColor.Yellow);
                 ConsoleUi.WriteColored("  Like 1-3 movies (press [L] on any movie detail card) or pick one right now to seed your Taste Vector.\n", ConsoleColor.Gray);
@@ -590,14 +467,14 @@ public sealed class AppShell
                     var picked = PickFilmInteractive("  🔎 Search a movie title to like: ");
                     if (picked is not null)
                     {
-                        _profileStore.ToggleLike(picked.film_id);
+                        _engine.ToggleLike(picked.film_id);
                         continue;
                     }
                 }
                 return;
             }
 
-            var recs = SemanticAnalytics.RecommendForUser(_index, _profileStore.Profile, topK: 8, serendipityMode: serendipity);
+            var recs = _engine.GetRecommendations(topK: 8, serendipityMode: serendipity);
 
             for (int i = 0; i < recs.Count; i++)
             {
@@ -638,25 +515,18 @@ public sealed class AppShell
     // =========================================================================
     private async Task RunClusterGalaxyStudioAsync()
     {
-        int clusterCount = Math.Clamp(_index.Count / 120, 5, 8);
-        if (_index.Count < 40) clusterCount = Math.Min(6, Math.Max(3, _index.Count / 4));
+        int clusterCount = _engine.GetRecommendedClusterCount();
 
         while (true)
         {
-            if (_cachedClusters is null || _cachedClusters.Count != clusterCount)
-            {
-                ConsoleUi.WriteColored($"\n  🧠 Running spherical K-Means++ ({clusterCount} clusters) + 2D PCA projection...", ConsoleColor.Cyan);
-                _cachedClusters = SemanticAnalytics.DiscoverClusters(_index, clusterCount);
-            }
-
-            var galaxyPoints = SemanticAnalytics.ProjectGalaxy(_cachedClusters);
+            var snapshot = _engine.GetClustersAndGalaxy(clusterCount);
 
             ConsoleUi.SafeClear();
             ConsoleUi.PrintSectionHeader(
                 "🌌 AI TOPIC CLUSTERS & SEMANTIC GALAXY",
                 "Unsupervised K-Means++ clustering with automatic TF-IDF labeling + 2D PCA map");
 
-            ConsoleUi.RenderAsciiGalaxyMap(galaxyPoints, _cachedClusters);
+            ConsoleUi.RenderAsciiGalaxyMap(snapshot.GalaxyPoints, snapshot.Clusters);
 
             ConsoleUi.WriteColored("\n  Commands: [1-N] Explore Cluster  |  [K] Change Cluster Count  |  [Enter] Back", ConsoleColor.DarkCyan);
             Console.Write("  ✨ Choice: ");
@@ -668,31 +538,21 @@ public sealed class AppShell
                 Console.Write("  Enter number of clusters (3-10): ");
                 if (int.TryParse(Console.ReadLine()?.Trim(), out int newK))
                 {
-                    clusterCount = Math.Clamp(newK, 3, Math.Min(10, _index.Count));
-                    _cachedClusters = null;
+                    clusterCount = Math.Clamp(newK, 3, Math.Min(10, _engine.Index.Count));
                 }
                 continue;
             }
 
-            if (int.TryParse(input, out int cIdx) && cIdx >= 1 && cIdx <= _cachedClusters.Count)
+            if (int.TryParse(input, out int cIdx) && cIdx >= 1 && cIdx <= snapshot.Clusters.Count)
             {
-                var cluster = _cachedClusters[cIdx - 1];
-                var clusterResults = cluster.Members
-                    .Select(m => new SearchResult
-                    {
-                        Film = m.Film,
-                        FinalScore = VectorMath.Dot(m.NormalizedVector, cluster.Centroid),
-                        SemanticScore = VectorMath.Dot(m.NormalizedVector, cluster.Centroid),
-                        Reason = $"Cluster cohesion match · Keywords: {string.Join(", ", cluster.TopKeywords.Take(3))}"
-                    })
-                    .OrderByDescending(r => r.FinalScore)
-                    .Take(15)
-                    .ToList();
-
-                await BrowseResultsAsync(
-                    $"CLUSTER #{cIdx}: {cluster.Label}",
-                    $"{cluster.Members.Count} movies · Cohesion {cluster.Cohesion:P1} · Top terms: {string.Join(", ", cluster.TopKeywords)}",
-                    clusterResults);
+                var detail = _engine.GetClusterMembers(cIdx - 1, clusterCount, limit: 15);
+                if (detail is not null)
+                {
+                    await BrowseResultsAsync(
+                        $"CLUSTER #{cIdx}: {detail.Cluster.Label}",
+                        $"{detail.Cluster.Members.Count} movies · Cohesion {detail.Cluster.Cohesion:P1} · Top terms: {string.Join(", ", detail.Cluster.TopKeywords)}",
+                        detail.Members);
+                }
             }
         }
     }
@@ -704,15 +564,15 @@ public sealed class AppShell
     {
         while (true)
         {
-            var p = _profileStore.Profile;
-            var watchlist = ResolveFilms(p.WatchlistFilmIds);
-            var liked = ResolveFilms(p.LikedFilmIds);
-            var disliked = ResolveFilms(p.DislikedFilmIds);
+            var resolved = _engine.GetResolvedProfile();
+            var watchlist = resolved.WatchlistFilms;
+            var liked = resolved.LikedFilms;
+            var disliked = resolved.DislikedFilms;
 
             ConsoleUi.SafeClear();
             ConsoleUi.PrintSectionHeader(
                 "🔖 WATCHLIST, TASTE PROFILE & HISTORY",
-                $"Watchlist: {watchlist.Count}  |  Liked: {liked.Count}  |  Disliked: {disliked.Count}  |  Searches: {p.SearchHistory.Count}");
+                $"Watchlist: {watchlist.Count}  |  Liked: {liked.Count}  |  Disliked: {disliked.Count}  |  Searches: {resolved.SearchHistory.Count}");
 
             ConsoleUi.WriteColored("  🔖 WATCHLIST:", ConsoleColor.Yellow);
             if (watchlist.Count == 0)
@@ -733,10 +593,10 @@ public sealed class AppShell
                 liked.Count == 0 ? "     (None yet)" : "     " + string.Join(", ", liked.Select(f => f.title).Take(8)),
                 ConsoleColor.Gray);
 
-            if (p.SearchHistory.Count > 0)
+            if (resolved.SearchHistory.Count > 0)
             {
                 ConsoleUi.WriteColored("\n  🕒 RECENT SEARCHES:", ConsoleColor.Cyan);
-                foreach (var h in p.SearchHistory.Take(5))
+                foreach (var h in resolved.SearchHistory.Take(5))
                 {
                     ConsoleUi.WriteColored($"     • \"{h.Query}\" [{h.Mode}] → {h.ResultCount} hits (Top: {h.TopMatchTitle ?? "none"})", ConsoleColor.DarkGray);
                 }
@@ -749,13 +609,13 @@ public sealed class AppShell
 
             if (input == "em" && watchlist.Count > 0)
             {
-                string path = UserProfileStore.ExportFilmsToMarkdown("My AI Movie Watchlist", watchlist, "watchlist-export.md");
+                string path = _engine.ExportFilmsToFile("My AI Movie Watchlist", watchlist, "markdown", "watchlist-export.md");
                 ConsoleUi.WriteColored($"  ✅ Exported watchlist to {path}", ConsoleColor.Green);
                 ConsoleUi.WaitForKey();
             }
             else if (input == "ej" && watchlist.Count > 0)
             {
-                string path = UserProfileStore.ExportFilmsToJson(watchlist, "watchlist-export.json");
+                string path = _engine.ExportFilmsToFile("My AI Movie Watchlist", watchlist, "json", "watchlist-export.json");
                 ConsoleUi.WriteColored($"  ✅ Exported watchlist JSON to {path}", ConsoleColor.Green);
                 ConsoleUi.WaitForKey();
             }
@@ -773,46 +633,38 @@ public sealed class AppShell
     {
         while (true)
         {
+            var stats = _engine.GetEngineStats();
+
             ConsoleUi.SafeClear();
             ConsoleUi.PrintSectionHeader(
                 "📊 CATALOG ANALYTICS, PLOT TWINS & ENGINE HEALTH",
-                $"Vector Space: {_index.Count:N0} × {_index.VectorDimensions}D float32 ({(_index.Count * _index.VectorDimensions * 4) / 1024.0:F1} KB in RAM)");
+                $"Vector Space: {stats.FilmCount:N0} × {stats.VectorDimensions}D float32 ({stats.VectorMemoryKb:F1} KB in RAM)");
 
-            var films = _index.Items.Select(i => i.Film).ToList();
+            ConsoleUi.PrintHorizontalChart(
+                "Rating Distribution",
+                stats.RatingDistribution.Select(b => (b.Label, b.Count)),
+                ConsoleColor.Cyan);
 
-            // Rating distribution chart
-            var byRating = films
-                .GroupBy(f => string.IsNullOrWhiteSpace(f.rating) ? "Unrated" : f.rating!)
-                .Select(g => (Label: g.Key, Count: g.Count()))
-                .OrderByDescending(x => x.Count);
-            ConsoleUi.PrintHorizontalChart("Rating Distribution", byRating, ConsoleColor.Cyan);
-
-            // Genre distribution (if Sakila categories loaded)
-            var byGenre = films
-                .SelectMany(f => f.Categories)
-                .GroupBy(c => c)
-                .Select(g => (Label: g.Key, Count: g.Count()))
-                .OrderByDescending(x => x.Count)
-                .Take(8)
-                .ToList();
-            if (byGenre.Count > 0)
+            if (stats.GenreDistribution.Count > 0)
             {
-                ConsoleUi.PrintHorizontalChart("Top Categories / Genres", byGenre, ConsoleColor.Magenta);
+                ConsoleUi.PrintHorizontalChart(
+                    "Top Categories / Genres",
+                    stats.GenreDistribution.Take(8).Select(b => (b.Label, b.Count)),
+                    ConsoleColor.Magenta);
             }
 
-            // Runtime stats
-            var lengths = films.Where(f => f.length.HasValue).Select(f => (int)f.length!.Value).ToList();
-            if (lengths.Count > 0)
+            if (stats.RuntimeStats is not null)
             {
                 ConsoleUi.WriteColored(
-                    $"\n  🕒 Runtime: Avg {lengths.Average():F0} min · Shortest {lengths.Min()} min · Longest {lengths.Max()} min",
+                    $"\n  🕒 Runtime: Avg {stats.RuntimeStats.AverageMinutes:F0} min · " +
+                    $"Shortest {stats.RuntimeStats.ShortestMinutes} min · Longest {stats.RuntimeStats.LongestMinutes} min",
                     ConsoleColor.Gray);
             }
 
             ConsoleUi.WriteColored("\n  Actions:", ConsoleColor.Yellow);
             ConsoleUi.WriteColored("    [1] 👯 Detect Nearest Plot Twins (Highest Pairwise Cosine Similarity)", ConsoleColor.White);
             ConsoleUi.WriteColored("    [2] ⚡ Run SIMD TensorPrimitives Throughput Benchmark", ConsoleColor.White);
-            if (!_isDemoMode && _db is not null)
+            if (!stats.IsDemoMode)
             {
                 ConsoleUi.WriteColored("    [3] 🔄 Re-Embed Entire Catalog with Rich Metadata (Title+Genres+Cast+Plot)", ConsoleColor.White);
             }
@@ -824,14 +676,11 @@ public sealed class AppShell
 
             if (choice == "1")
             {
-                var sw = Stopwatch.StartNew();
-                var pairs = SemanticAnalytics.FindClosestPairs(_index, topK: 8);
-                sw.Stop();
-
-                ConsoleUi.PrintSectionHeader("👯 NEAREST PLOT TWINS IN CATALOG", $"Scanned {_index.Count * (_index.Count - 1) / 2:N0} vector pairs in {sw.Elapsed.TotalMilliseconds:F1} ms");
-                for (int i = 0; i < pairs.Count; i++)
+                var twins = _engine.FindPlotTwins(topK: 8);
+                ConsoleUi.PrintSectionHeader("👯 NEAREST PLOT TWINS IN CATALOG", $"Scanned {twins.PairsScanned:N0} vector pairs in {twins.ElapsedMs:F1} ms");
+                for (int i = 0; i < twins.Pairs.Count; i++)
                 {
-                    var pair = pairs[i];
+                    var pair = twins.Pairs[i];
                     Console.Write($"  [{i + 1}] ");
                     ConsoleUi.WriteColored($"{pair.Similarity:P1}", ConsoleColor.Green, newline: false);
                     Console.WriteLine($"  {pair.FilmA.title}  ⟷  {pair.FilmB.title}");
@@ -840,35 +689,26 @@ public sealed class AppShell
             }
             else if (choice == "2")
             {
-                var (qps, avgMs, scanned) = SemanticAnalytics.RunSimdBenchmark(_index, iterations: 400);
+                var bench = _engine.RunSimdBenchmark(iterations: 400);
                 ConsoleUi.PrintSectionHeader("⚡ SIMD VECTOR SEARCH BENCHMARK", "System.Numerics.Tensors.TensorPrimitives.Dot (Hardware-Accelerated)");
-                ConsoleUi.WriteColored($"  • Vectors scanned:  {scanned:N0}", ConsoleColor.Cyan);
-                ConsoleUi.WriteColored($"  • Avg scan latency: {avgMs:F4} ms per full-catalog query", ConsoleColor.Green);
-                ConsoleUi.WriteColored($"  • Throughput:       {qps:N0} full-catalog vector searches / sec", ConsoleColor.Yellow);
-                ConsoleUi.WriteColored($"  • Query cache hits: {_embedder.CacheHits} / {_embedder.TotalQueries} queries", ConsoleColor.Gray);
+                ConsoleUi.WriteColored($"  • Vectors scanned:  {bench.VectorsScanned:N0}", ConsoleColor.Cyan);
+                ConsoleUi.WriteColored($"  • Avg scan latency: {bench.AvgLatencyMs:F4} ms per full-catalog query", ConsoleColor.Green);
+                ConsoleUi.WriteColored($"  • Throughput:       {bench.QueriesPerSecond:N0} full-catalog vector searches / sec", ConsoleColor.Yellow);
+                ConsoleUi.WriteColored($"  • Query cache hits: {bench.QueryCacheHits} / {bench.TotalQueries} queries", ConsoleColor.Gray);
                 ConsoleUi.WaitForKey();
             }
-            else if (choice == "3" && !_isDemoMode && _db is not null)
+            else if (choice == "3" && !stats.IsDemoMode)
             {
                 Console.Write("  ⚠️ Re-embed ALL films with enriched metadata? This may take a moment. (y/N): ");
                 if (Console.ReadLine()?.Trim().Equals("y", StringComparison.OrdinalIgnoreCase) == true)
                 {
-                    int updated = await _embedder.GenerateMissingFilmEmbeddingsAsync(
-                        _db,
-                        includeRichMetadata: true,
-                        forceReembedAll: true,
-                        onProgress: (done, total, title) =>
-                        {
-                            double pct = (double)done / total;
-                            Console.Write($"\r  🧠 Re-embedding: [{new string('█', (int)(pct * 20)).PadRight(20, '░')}] {pct:P0} | {ConsoleUi.Truncate(title, 28),-28}");
-                        });
-
+                    var res = await _engine.ReembedCatalogAsync(onProgress: (done, total, title) =>
+                    {
+                        double pct = (double)done / total;
+                        Console.Write($"\r  🧠 Re-embedding: [{new string('█', (int)(pct * 20)).PadRight(20, '░')}] {pct:P0} | {ConsoleUi.Truncate(title, 28),-28}");
+                    });
                     Console.WriteLine();
-                    var refreshed = _db.Films.Where(f => f.embeddings != null).ToList();
-                    await _db.EnrichFilmMetadataAsync(refreshed);
-                    _index.Build(refreshed);
-                    _cachedClusters = null;
-                    ConsoleUi.WriteColored($"  ✅ Re-embedded {updated:N0} films and rebuilt in-memory hybrid index!", ConsoleColor.Green);
+                    ConsoleUi.WriteColored($"  ✅ {res.Message}", ConsoleColor.Green);
                     ConsoleUi.WaitForKey();
                 }
             }
@@ -915,7 +755,7 @@ public sealed class AppShell
 
             if (input == "e")
             {
-                string path = UserProfileStore.ExportFilmsToMarkdown(heading, results.Select(r => r.Film), "search-results.md");
+                string path = _engine.ExportFilmsToFile(heading, results.Select(r => r.Film), "markdown", "search-results.md");
                 ConsoleUi.WriteColored($"  ✅ Exported to {path}", ConsoleColor.Green);
                 ConsoleUi.WaitForKey();
                 continue;
@@ -933,6 +773,7 @@ public sealed class AppShell
         while (true)
         {
             ConsoleUi.SafeClear();
+            var status = _engine.GetFilmStatus(film.film_id);
             string badges = BuildStatusBadges(film.film_id);
 
             ConsoleUi.WriteColored("\n" + new string('█', 72), ConsoleColor.Yellow);
@@ -965,15 +806,11 @@ public sealed class AppShell
                 ConsoleUi.WriteColored($"    {film.special_features}", ConsoleColor.Gray);
             }
 
-            bool isLiked = _profileStore.Profile.LikedFilmIds.Contains(film.film_id);
-            bool isDisliked = _profileStore.Profile.DislikedFilmIds.Contains(film.film_id);
-            bool isWatchlisted = _profileStore.Profile.WatchlistFilmIds.Contains(film.film_id);
-
             ConsoleUi.WriteColored("\n  ──────────────────────────────────────────────────────────────────────", ConsoleColor.DarkCyan);
             ConsoleUi.WriteColored(
-                $"  [L] {(isLiked ? "Unlike" : "Like 👍")}   " +
-                $"[D] {(isDisliked ? "Clear 👎" : "Dislike 👎")}   " +
-                $"[W] {(isWatchlisted ? "Remove Watchlist" : "Save Watchlist 🔖")}",
+                $"  [L] {(status.IsLiked ? "Unlike" : "Like 👍")}   " +
+                $"[D] {(status.IsDisliked ? "Clear 👎" : "Dislike 👎")}   " +
+                $"[W] {(status.IsWatchlisted ? "Remove Watchlist" : "Save Watchlist 🔖")}",
                 ConsoleColor.Yellow);
             ConsoleUi.WriteColored(
                 "  [S] More Like This   [O] Semantic Opposite   [B] Bridge From Here   [Enter] Back",
@@ -985,21 +822,15 @@ public sealed class AppShell
 
             switch (action)
             {
-                case "l":
-                    _profileStore.ToggleLike(film.film_id);
-                    break;
-                case "d":
-                    _profileStore.ToggleDislike(film.film_id);
-                    break;
-                case "w":
-                    _profileStore.ToggleWatchlist(film.film_id);
-                    break;
+                case "l": _engine.ToggleLike(film.film_id); break;
+                case "d": _engine.ToggleDislike(film.film_id); break;
+                case "w": _engine.ToggleWatchlist(film.film_id); break;
                 case "s":
-                    var similar = _index.FindSimilarToFilm(film.film_id, topK: 8, findOpposite: false);
+                    var similar = _engine.FindSimilarFilms(film.film_id, topK: 8);
                     await BrowseResultsAsync($"MORE LIKE \"{film.title}\"", "Instant 0ms cosine similarity in embedding space", similar);
                     break;
                 case "o":
-                    var opposite = _index.FindSimilarToFilm(film.film_id, topK: 6, findOpposite: true);
+                    var opposite = _engine.FindOppositeFilms(film.film_id, topK: 6);
                     await BrowseResultsAsync($"SEMANTIC OPPOSITES OF \"{film.title}\"", "Lowest cosine similarity across the catalog", opposite);
                     break;
                 case "b":
@@ -1017,7 +848,7 @@ public sealed class AppShell
             string? query = Console.ReadLine()?.Trim();
             if (string.IsNullOrWhiteSpace(query)) return null;
 
-            var matches = _index.FindFilmsByTitle(query, limit: 8);
+            var matches = _engine.FindFilmsByTitle(query, limit: 8);
             if (matches.Count == 0)
             {
                 ConsoleUi.WriteColored("  ⚠️ No movie titles matched. Try another keyword.", ConsoleColor.Yellow);
@@ -1026,40 +857,30 @@ public sealed class AppShell
 
             if (matches.Count == 1)
             {
-                ConsoleUi.WriteColored($"  ✓ Selected: {matches[0].Film.title}", ConsoleColor.Green);
-                return matches[0].Film;
+                ConsoleUi.WriteColored($"  ✓ Selected: {matches[0].title}", ConsoleColor.Green);
+                return matches[0];
             }
 
             for (int i = 0; i < matches.Count; i++)
             {
-                Console.WriteLine($"    [{i + 1}] {matches[i].Film.title} ({matches[i].Film.rating ?? "N/A"}, {matches[i].Film.length ?? 0}m)");
+                Console.WriteLine($"    [{i + 1}] {matches[i].title} ({matches[i].rating ?? "N/A"}, {matches[i].length ?? 0}m)");
             }
 
             Console.Write("  Select # (or Enter to re-search): ");
             if (int.TryParse(Console.ReadLine()?.Trim(), out int idx) && idx >= 1 && idx <= matches.Count)
             {
-                return matches[idx - 1].Film;
+                return matches[idx - 1];
             }
         }
     }
 
     private string BuildStatusBadges(int filmId)
     {
+        var s = _engine.GetFilmStatus(filmId);
         var badges = new List<string>();
-        if (_profileStore.Profile.LikedFilmIds.Contains(filmId)) badges.Add("👍");
-        if (_profileStore.Profile.DislikedFilmIds.Contains(filmId)) badges.Add("👎");
-        if (_profileStore.Profile.WatchlistFilmIds.Contains(filmId)) badges.Add("🔖");
+        if (s.IsLiked) badges.Add("👍");
+        if (s.IsDisliked) badges.Add("👎");
+        if (s.IsWatchlisted) badges.Add("🔖");
         return badges.Count > 0 ? " " + string.Join("", badges) : "";
-    }
-
-    private List<Film> ResolveFilms(IEnumerable<int> ids)
-    {
-        var list = new List<Film>();
-        foreach (int id in ids)
-        {
-            if (_index.TryGetById(id, out var indexed))
-                list.Add(indexed.Film);
-        }
-        return list;
     }
 }

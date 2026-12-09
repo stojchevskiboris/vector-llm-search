@@ -1,33 +1,40 @@
 import { CommonModule } from '@angular/common';
 import { Component, OnInit, effect, inject, signal } from '@angular/core';
+import { LoaderComponent } from '../../components/loader/loader.component';
 import { FilmDto, RecommendationsResponse } from '../../models/studio.models';
 import { MovieStudioApiService } from '../../services/movie-studio-api.service';
 
 @Component({
   selector: 'app-for-you-page',
-  imports: [CommonModule],
+  imports: [CommonModule, LoaderComponent],
   template: `
     <div class="page-header">
       <div>
         <h1 class="page-title">
-          {{ serendipity() ? 'Serendipity — Break My Bubble' : 'For You — Personal AI Recommender' }}
+          {{ serendipity() ? 'Serendipity Picks' : 'For You' }}
         </h1>
         <p class="page-subtitle">
-          Powered by Rocchio Relevance Feedback on your Liked &amp; Disliked films
+          Personalized recommendations based on your Liked and Disliked films
         </p>
       </div>
-      <div class="chip-row">
-        <button class="btn" [class.btn-primary]="!serendipity()" (click)="setMode(false)">For You</button>
-        <button class="btn" [class.btn-primary]="serendipity()" (click)="setMode(true)">Serendipity Mode</button>
+      <div class="btn-group" role="group" aria-label="Recommendation mode">
+        <button class="btn btn-sm" [class.btn-active]="!serendipity()" (click)="setMode(false)">For You</button>
+        <button class="btn btn-sm" [class.btn-active]="serendipity()" (click)="setMode(true)">Serendipity</button>
       </div>
     </div>
 
-    @if (data(); as res) {
+    @if (loading() && !data()) {
+      <div class="card"><app-loader label="Computing personalized recommendations..." /></div>
+    } @else if (data(); as res) {
+      @if (loading()) {
+        <app-loader variant="bar" label="Refreshing recommendations" />
+      }
+
       @if (res.likedCount === 0) {
         <div class="card">
-          <h3 style="margin-top: 0;">Seed Your Taste Vector</h3>
+          <h3 style="margin: 0 0 0.25rem; font-size: 1.02rem;">Start with a few likes</h3>
           <p class="page-subtitle" style="margin-bottom: 1rem;">
-            You haven't liked any movies yet. Click <strong>Like</strong> on 1–3 movies below to generate personalized Rocchio recommendations immediately!
+            Like 1–3 movies below to build your taste profile and generate recommendations.
           </p>
           <div class="results-grid">
             @for (film of seedCatalog(); track film.filmId) {
@@ -40,7 +47,7 @@ import { MovieStudioApiService } from '../../services/movie-studio-api.service';
                 </div>
                 <p class="film-desc">{{ film.description }}</p>
                 <div class="film-actions">
-                  <button class="btn btn-sm btn-primary" (click)="likeSeed(film.filmId)">Like to Seed</button>
+                  <button class="btn btn-sm btn-primary" (click)="likeSeed(film.filmId)">Like</button>
                   <button class="btn btn-sm" (click)="api.openFilmDetail(film.filmId)">Details</button>
                 </div>
               </article>
@@ -48,13 +55,13 @@ import { MovieStudioApiService } from '../../services/movie-studio-api.service';
           </div>
         </div>
       } @else {
-        <div class="chip-row" style="margin-bottom: 0.75rem;">
-          <span class="chip chip-emerald">Liked: {{ res.likedCount }}</span>
-          <span class="chip chip-rose">Disliked: {{ res.dislikedCount }}</span>
-          <span class="chip chip-cyan">Mode: {{ res.serendipityMode ? 'Serendipity Bridge' : 'Rocchio Taste Vector' }}</span>
+        <div class="pill-row" style="margin-bottom: 0.75rem;">
+          <span class="pill pill-positive">Liked: {{ res.likedCount }}</span>
+          <span class="pill pill-negative">Disliked: {{ res.dislikedCount }}</span>
+          <span class="pill pill-accent">{{ res.serendipityMode ? 'Outside your usual genres' : 'Closest to your taste' }}</span>
         </div>
 
-        <div class="results-grid">
+        <div class="results-grid" [class.is-loading]="loading()">
           @for (item of res.items; track item.film.filmId) {
             <article class="film-card">
               <div class="film-card-header">
@@ -62,14 +69,14 @@ import { MovieStudioApiService } from '../../services/movie-studio-api.service';
                   <h3 class="film-title" (click)="api.openFilmDetail(item.film.filmId)">{{ item.film.title }}</h3>
                   <div class="film-meta">{{ item.film.rating || 'N/A' }} · {{ item.film.length || 0 }}m · \${{ (item.film.rentalRate ?? 0) | number:'1.2-2' }}</div>
                 </div>
-                <span class="chip" [class.chip-emerald]="!item.isSerendipityPick" [class.chip-amber]="item.isSerendipityPick">
+                <span class="pill" [class.pill-positive]="!item.isSerendipityPick" [class.pill-saved]="item.isSerendipityPick">
                   {{ (item.tasteScore * 100) | number:'1.0-0' }}%
                 </span>
               </div>
 
-              <div class="chip-row">
+              <div class="pill-row">
                 @for (cat of item.film.categories; track cat) {
-                  <span class="chip chip-cyan">{{ cat }}</span>
+                  <span class="pill">{{ cat }}</span>
                 }
               </div>
 
@@ -85,9 +92,12 @@ import { MovieStudioApiService } from '../../services/movie-studio-api.service';
               }
 
               <div class="film-actions">
-                <div class="chip-row">
+                <div class="btn-group" role="group" aria-label="Recommendation feedback">
                   <button class="btn btn-sm" (click)="api.toggleLike(item.film.filmId).subscribe()">Like</button>
-                  <button class="btn btn-sm" (click)="api.toggleWatchlist(item.film.filmId).subscribe()">Watchlist</button>
+                  <button class="btn btn-sm" (click)="api.toggleDislike(item.film.filmId).subscribe()">Dislike</button>
+                  <button class="btn btn-sm" [class.btn-state-watch]="item.film.isWatchlisted" (click)="api.toggleWatchlist(item.film.filmId).subscribe()">
+                    {{ item.film.isWatchlisted ? 'Saved' : 'Save' }}
+                  </button>
                 </div>
                 <button class="btn btn-sm" (click)="api.openFilmDetail(item.film.filmId)">Details</button>
               </div>
@@ -102,6 +112,7 @@ export class ForYouPageComponent implements OnInit {
   readonly api = inject(MovieStudioApiService);
 
   readonly serendipity = signal(false);
+  readonly loading = signal(false);
   readonly data = signal<RecommendationsResponse | null>(null);
   readonly seedCatalog = signal<FilmDto[]>([]);
 
@@ -122,7 +133,14 @@ export class ForYouPageComponent implements OnInit {
   }
 
   load(): void {
-    this.api.getRecommendations(8, this.serendipity()).subscribe(res => this.data.set(res));
+    this.loading.set(true);
+    this.api.getRecommendations(8, this.serendipity()).subscribe({
+      next: res => {
+        this.data.set(res);
+        this.loading.set(false);
+      },
+      error: () => this.loading.set(false)
+    });
   }
 
   likeSeed(filmId: number): void {

@@ -1,56 +1,63 @@
 import { CommonModule } from '@angular/common';
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { LoaderComponent } from '../../components/loader/loader.component';
 import { ClusterDetailResponse, ClusterGalaxyResponse, GalaxyPointDto } from '../../models/studio.models';
 import { MovieStudioApiService } from '../../services/movie-studio-api.service';
 
 @Component({
   selector: 'app-galaxy-page',
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, LoaderComponent],
   template: `
     <div class="page-header">
       <div>
-        <h1 class="page-title">AI Topic Clusters &amp; 2D PCA Galaxy Map</h1>
+        <h1 class="page-title">Topic Clusters</h1>
         <p class="page-subtitle">
-          Spherical K-Means++ clustering with automatic TF-IDF labeling projected into 2D space via Power-Iteration PCA
+          K-Means++ movie groupings and 2D PCA map — click any cluster to filter the map and browse its films
         </p>
       </div>
-      <div style="display: flex; align-items: center; gap: 0.75rem;">
-        <label style="font-size: 0.85rem; color: var(--text-secondary);">
-          Clusters (K = {{ clusterCount() }}):
-          <input
-            type="range"
-            min="3"
-            max="10"
-            [ngModel]="clusterCount()"
-            (ngModelChange)="onClusterCountChange(+$event)"
-            style="vertical-align: middle; margin-left: 0.4rem;"
-          />
-        </label>
+      <div class="action-group-inline">
+        <span class="film-meta">Clusters:</span>
+        <div class="btn-group" role="group" aria-label="Cluster count">
+          @for (k of clusterPresets; track k) {
+            <button
+              type="button"
+              class="btn btn-sm"
+              [class.btn-active]="clusterCount() === k"
+              (click)="onClusterCountChange(k)">
+              {{ k }}
+            </button>
+          }
+        </div>
       </div>
     </div>
 
-    @if (galaxy(); as data) {
+    @if (loading() && !galaxy()) {
+      <div class="card"><app-loader label="Computing clusters and 2D projection..." /></div>
+    } @else if (galaxy(); as data) {
       <div class="card">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; flex-wrap: wrap; gap: 0.5rem;">
-          <div class="stat-label">Interactive 2D PCA Semantic Galaxy ({{ data.galaxyPoints.length }} movies)</div>
+        <div class="action-toolbar" style="margin-bottom: 0.75rem;">
+          <span class="section-label">2D PCA Map ({{ data.galaxyPoints.length }} films)</span>
           @if (hoveredPoint(); as pt) {
-            <span class="chip chip-cyan">
+            <span class="pill pill-accent">
               {{ pt.title }} · {{ pt.categories.join(', ') || pt.rating || 'N/A' }} (Cluster #{{ pt.clusterId + 1 }})
             </span>
           } @else {
-            <span class="film-meta">Hover a star to preview · Click to inspect movie</span>
+            <span class="film-meta">Hover a point to preview · Click to open details</span>
           }
         </div>
 
+        @if (loading()) {
+          <app-loader variant="bar" label="Recomputing clusters" />
+        }
+
         <svg
-          viewBox="0 0 800 420"
-          style="width: 100%; height: auto; max-height: 420px; background: radial-gradient(circle at center, #131d35 0%, #090d18 85%); border: 1px solid var(--border); border-radius: 12px;">
-          <!-- Crosshair axes -->
-          <line x1="40" y1="210" x2="760" y2="210" stroke="#22304c" stroke-dasharray="4 4" />
-          <line x1="400" y1="24" x2="400" y2="396" stroke="#22304c" stroke-dasharray="4 4" />
-          <text x="748" y="204" fill="#6c7a96" font-size="11" text-anchor="end">PC1</text>
-          <text x="408" y="38" fill="#6c7a96" font-size="11">PC2</text>
+          viewBox="0 0 800 400"
+          style="width: 100%; height: auto; max-height: 400px; background: #fafaf8; border: 1px solid var(--border); border-radius: var(--radius-md); margin-top: 0.5rem;">
+          <line x1="40" y1="200" x2="760" y2="200" stroke="#e4e4df" stroke-dasharray="4 4" />
+          <line x1="400" y1="24" x2="400" y2="376" stroke="#e4e4df" stroke-dasharray="4 4" />
+          <text x="748" y="194" fill="#71717a" font-size="11" text-anchor="end">PC1</text>
+          <text x="408" y="38" fill="#71717a" font-size="11">PC2</text>
 
           @for (pt of data.galaxyPoints; track pt.filmId) {
             <g
@@ -61,17 +68,17 @@ import { MovieStudioApiService } from '../../services/movie-studio-api.service';
               <circle
                 [attr.cx]="mapX(pt.x)"
                 [attr.cy]="mapY(pt.y)"
-                [attr.r]="selectedClusterId() === pt.clusterId || hoveredPoint()?.filmId === pt.filmId ? 8 : 5.5"
+                [attr.r]="selectedClusterId() === pt.clusterId || hoveredPoint()?.filmId === pt.filmId ? 7.5 : 5.5"
                 [attr.fill]="clusterColor(pt.clusterId)"
-                [attr.opacity]="selectedClusterId() === null || selectedClusterId() === pt.clusterId ? 0.92 : 0.25"
-                stroke="#0b0f19"
+                [attr.opacity]="selectedClusterId() === null || selectedClusterId() === pt.clusterId ? 0.92 : 0.22"
+                stroke="#ffffff"
                 stroke-width="1.5"
               />
               @if (data.galaxyPoints.length <= 40 || hoveredPoint()?.filmId === pt.filmId) {
                 <text
                   [attr.x]="mapX(pt.x) + 9"
                   [attr.y]="mapY(pt.y) + 4"
-                  fill="#cbd5e1"
+                  fill="#3f3f46"
                   font-size="10">
                   {{ pt.title }}
                 </text>
@@ -81,7 +88,7 @@ import { MovieStudioApiService } from '../../services/movie-studio-api.service';
         </svg>
       </div>
 
-      <div class="results-grid" style="margin-top: 1.25rem;">
+      <div class="results-grid" style="margin-top: 1.1rem;" [class.is-loading]="loading()">
         @for (c of data.clusters; track c.clusterId) {
           <article
             class="film-card"
@@ -89,25 +96,25 @@ import { MovieStudioApiService } from '../../services/movie-studio-api.service';
             [style.border-color]="selectedClusterId() === c.clusterId ? clusterColor(c.clusterId) : null"
             (click)="selectCluster(c.clusterId)">
             <div class="film-card-header">
-              <div style="display: flex; align-items: center; gap: 0.55rem;">
+              <div style="display: flex; align-items: center; gap: 0.5rem;">
                 <span
-                  style="width: 12px; height: 12px; border-radius: 50%; display: inline-block; flex-shrink: 0;"
+                  style="width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex-shrink: 0;"
                   [style.background]="clusterColor(c.clusterId)"></span>
-                <h3 class="film-title" style="font-size: 0.96rem;">#{{ c.clusterId + 1 }} {{ c.label }}</h3>
+                <h3 class="film-title" style="font-size: 0.92rem;">#{{ c.clusterId + 1 }} {{ c.label }}</h3>
               </div>
-              <span class="chip">{{ c.memberCount }} films</span>
+              <span class="pill">{{ c.memberCount }} films</span>
             </div>
 
             <div class="film-meta">Cohesion: {{ (c.cohesion * 100) | number:'1.0-1' }}%</div>
 
-            <div class="chip-row">
+            <div class="pill-row">
               @for (kw of c.topKeywords; track kw) {
-                <span class="chip chip-cyan">{{ kw }}</span>
+                <span class="pill">{{ kw }}</span>
               }
             </div>
 
             <div class="film-meta">
-              Top picks:
+              Sample:
               @for (f of c.representativeFilms.slice(0, 3); track f.filmId; let last = $last) {
                 {{ f.title }}@if (!last) {, }
               }
@@ -116,12 +123,14 @@ import { MovieStudioApiService } from '../../services/movie-studio-api.service';
         }
       </div>
 
-      @if (clusterDetail(); as detail) {
-        <div class="card" style="margin-top: 1.25rem;">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
+      @if (detailLoading()) {
+        <div class="card" style="margin-top: 1.1rem;"><app-loader label="Loading cluster members..." /></div>
+      } @else if (clusterDetail(); as detail) {
+        <div class="card" style="margin-top: 1.1rem;">
+          <div class="action-toolbar" style="margin-bottom: 0.75rem;">
             <div>
-              <h3 style="margin: 0;">Cluster #{{ detail.cluster.clusterId + 1 }}: {{ detail.cluster.label }}</h3>
-              <div class="film-meta">Showing {{ detail.members.length }} of {{ detail.cluster.memberCount }} members sorted by centroid cohesion</div>
+              <h3 style="margin: 0; font-size: 1.02rem;">Cluster #{{ detail.cluster.clusterId + 1 }}: {{ detail.cluster.label }}</h3>
+              <div class="film-meta">Showing {{ detail.members.length }} of {{ detail.cluster.memberCount }} members</div>
             </div>
             <button class="btn btn-sm" (click)="clearClusterSelection()">Show All Clusters</button>
           </div>
@@ -130,7 +139,7 @@ import { MovieStudioApiService } from '../../services/movie-studio-api.service';
               <article class="film-card">
                 <div class="film-card-header">
                   <h4 class="film-title" (click)="api.openFilmDetail(m.film.filmId)">{{ m.film.title }}</h4>
-                  <span class="chip chip-emerald">{{ (m.finalScore * 100) | number:'1.0-0' }}%</span>
+                  <span class="pill pill-positive">{{ (m.finalScore * 100) | number:'1.0-0' }}%</span>
                 </div>
                 <p class="film-desc">{{ m.film.description }}</p>
               </article>
@@ -144,12 +153,16 @@ import { MovieStudioApiService } from '../../services/movie-studio-api.service';
 export class GalaxyPageComponent implements OnInit {
   readonly api = inject(MovieStudioApiService);
 
+  // Restrained, legible editorial categorical palette for light surfaces
   private readonly palette = [
-    '#22d3ee', '#fbbf24', '#34d399', '#fb7185', '#a78bfa',
-    '#fb923c', '#38bdf8', '#4ade80', '#f472b6', '#facc15'
+    '#2563eb', '#0d9488', '#d97706', '#dc2626', '#7c3aed',
+    '#4f46e5', '#059669', '#ea580c', '#db2777', '#475569'
   ];
 
+  readonly clusterPresets = [3, 4, 5, 6, 8, 10];
   readonly clusterCount = signal(6);
+  readonly loading = signal(false);
+  readonly detailLoading = signal(false);
   readonly galaxy = signal<ClusterGalaxyResponse | null>(null);
   readonly hoveredPoint = signal<GalaxyPointDto | null>(null);
   readonly selectedClusterId = signal<number | null>(null);
@@ -167,9 +180,14 @@ export class GalaxyPageComponent implements OnInit {
   }
 
   loadClusters(): void {
-    this.api.getClusters(this.clusterCount()).subscribe(res => {
-      this.galaxy.set(res);
-      this.clusterCount.set(res.requestedK);
+    this.loading.set(true);
+    this.api.getClusters(this.clusterCount()).subscribe({
+      next: res => {
+        this.galaxy.set(res);
+        this.clusterCount.set(res.requestedK);
+        this.loading.set(false);
+      },
+      error: () => this.loading.set(false)
     });
   }
 
@@ -179,7 +197,14 @@ export class GalaxyPageComponent implements OnInit {
       return;
     }
     this.selectedClusterId.set(clusterId);
-    this.api.getClusterDetail(clusterId, this.clusterCount(), 20).subscribe(res => this.clusterDetail.set(res));
+    this.detailLoading.set(true);
+    this.api.getClusterDetail(clusterId, this.clusterCount(), 20).subscribe({
+      next: res => {
+        this.clusterDetail.set(res);
+        this.detailLoading.set(false);
+      },
+      error: () => this.detailLoading.set(false)
+    });
   }
 
   clearClusterSelection(): void {
@@ -196,6 +221,6 @@ export class GalaxyPageComponent implements OnInit {
   }
 
   mapY(y: number): number {
-    return 385 - ((y + 1) / 2) * 350;
+    return 365 - ((y + 1) / 2) * 330;
   }
 }

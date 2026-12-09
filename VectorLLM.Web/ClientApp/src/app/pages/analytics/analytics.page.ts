@@ -1,5 +1,6 @@
 import { CommonModule } from '@angular/common';
 import { Component, OnInit, inject, signal } from '@angular/core';
+import { LoaderComponent } from '../../components/loader/loader.component';
 import {
   EngineStatusResponse,
   PlotTwinsResponse,
@@ -9,102 +10,108 @@ import { MovieStudioApiService } from '../../services/movie-studio-api.service';
 
 @Component({
   selector: 'app-analytics-page',
-  imports: [CommonModule],
+  imports: [CommonModule, LoaderComponent],
   template: `
     <div class="page-header">
       <div>
-        <h1 class="page-title">Catalog Insights &amp; Engine Health</h1>
+        <h1 class="page-title">Catalog Insights</h1>
         <p class="page-subtitle">
-          Vector memory footprint, rating/genre distributions, Nearest Plot Twins, and hardware-accelerated SIMD benchmark
+          Index metrics, rating and genre distributions, nearest plot twins, and SIMD throughput
         </p>
       </div>
-      <div class="chip-row">
-        <button class="btn btn-primary" (click)="runBenchmark()" [disabled]="benchLoading()">
-          {{ benchLoading() ? 'Running SIMD...' : 'Run SIMD Benchmark' }}
+      <div class="btn-group" role="group" aria-label="Engine diagnostics">
+        <button class="btn btn-sm btn-primary" (click)="runBenchmark()" [disabled]="benchLoading()">
+          @if (benchLoading()) {
+            <app-loader variant="inline" label="Benchmarking" />
+          } @else {
+            Run SIMD Benchmark
+          }
         </button>
         @if (status() && !status()!.isDemoMode) {
-          <button class="btn" (click)="reembed()" [disabled]="reembedLoading()">
-            {{ reembedLoading() ? 'Re-Embedding...' : 'Re-Embed SQL Catalog' }}
+          <button class="btn btn-sm" (click)="reembed()" [disabled]="reembedLoading()">
+            @if (reembedLoading()) {
+              <app-loader variant="inline" label="Re-Embedding" />
+            } @else {
+              Re-Embed SQL Catalog
+            }
           </button>
         }
       </div>
     </div>
 
-    @if (status(); as s) {
+    @if (loading() && !status()) {
+      <div class="card"><app-loader label="Loading catalog metrics..." /></div>
+    } @else if (status(); as s) {
       <div class="stat-grid">
         <div class="stat-box">
-          <div class="stat-label">Indexed Films</div>
+          <div class="section-label">Indexed Films</div>
           <div class="stat-value">{{ s.filmCount | number }}</div>
         </div>
         <div class="stat-box">
-          <div class="stat-label">Vector Space</div>
+          <div class="section-label">Vector Space</div>
           <div class="stat-value">{{ s.vectorDimensions }}D</div>
         </div>
         <div class="stat-box">
-          <div class="stat-label">RAM Footprint</div>
+          <div class="section-label">RAM Footprint</div>
           <div class="stat-value">{{ s.vectorMemoryKb | number:'1.0-1' }} KB</div>
         </div>
         <div class="stat-box">
-          <div class="stat-label">Query Cache</div>
+          <div class="section-label">Query Cache</div>
           <div class="stat-value">{{ s.queryCacheHits }} / {{ s.totalQueries }}</div>
         </div>
         @if (s.runtimeStats; as rt) {
           <div class="stat-box">
-            <div class="stat-label">Avg Runtime</div>
+            <div class="section-label">Avg Runtime</div>
             <div class="stat-value">{{ rt.averageMinutes }} min</div>
           </div>
         }
       </div>
 
       @if (benchmark(); as b) {
-        <div class="card" style="margin-bottom: 1rem; border-color: rgba(52, 211, 153, 0.45);">
-          <div class="stat-label" style="margin-bottom: 0.65rem; color: var(--accent-emerald);">
-            SIMD TensorPrimitives.Dot Benchmark Results
+        <div class="card" style="margin-bottom: 1rem; border-color: var(--positive-border); background: var(--positive-bg);">
+          <div class="section-label" style="margin-bottom: 0.6rem; color: var(--positive-text);">
+            SIMD TensorPrimitives.Dot Benchmark
           </div>
           <div class="stat-grid" style="margin-bottom: 0;">
             <div>
               <div class="film-meta">Throughput</div>
-              <div style="font-size: 1.35rem; font-weight: 700; color: var(--accent-amber);">
-                {{ b.queriesPerSecond | number:'1.0-0' }} QPS
-              </div>
+              <div class="stat-value" style="font-size: 1.25rem;">{{ b.queriesPerSecond | number:'1.0-0' }} QPS</div>
             </div>
             <div>
               <div class="film-meta">Avg Full-Catalog Latency</div>
-              <div style="font-size: 1.35rem; font-weight: 700; color: var(--accent-emerald);">
-                {{ b.avgLatencyMs | number:'1.4-4' }} ms
-              </div>
+              <div class="stat-value" style="font-size: 1.25rem;">{{ b.avgLatencyMs | number:'1.4-4' }} ms</div>
             </div>
             <div>
               <div class="film-meta">Vectors Scanned</div>
-              <div style="font-size: 1.35rem; font-weight: 700;">{{ b.vectorsScanned | number }}</div>
+              <div class="stat-value" style="font-size: 1.25rem;">{{ b.vectorsScanned | number }}</div>
             </div>
           </div>
         </div>
       }
 
-      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1rem; margin-bottom: 1rem;">
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 0.9rem; margin-bottom: 1rem;">
         <div class="card">
-          <div class="stat-label" style="margin-bottom: 0.85rem;">Rating Distribution</div>
+          <div class="section-label" style="margin-bottom: 0.8rem;">Rating Distribution</div>
           @for (bucket of s.ratingDistribution; track bucket.label) {
             <div class="bar-row">
               <span>{{ bucket.label }}</span>
-              <div class="score-bar-track">
-                <div class="score-bar-fill" [style.width.%]="barPercent(bucket.count, maxCount(s.ratingDistribution))"></div>
+              <div class="score-track">
+                <div class="score-fill" [style.width.%]="barPercent(bucket.count, maxCount(s.ratingDistribution))"></div>
               </div>
-              <span style="text-align: right; color: var(--text-secondary);">{{ bucket.count }}</span>
+              <span class="film-meta" style="text-align: right;">{{ bucket.count }}</span>
             </div>
           }
         </div>
 
         <div class="card">
-          <div class="stat-label" style="margin-bottom: 0.85rem;">Top Genres / Categories</div>
+          <div class="section-label" style="margin-bottom: 0.8rem;">Top Genres</div>
           @for (bucket of s.genreDistribution; track bucket.label) {
             <div class="bar-row">
               <span>{{ bucket.label }}</span>
-              <div class="score-bar-track">
-                <div class="score-bar-fill" style="background: linear-gradient(90deg, var(--accent-indigo), var(--accent-cyan));" [style.width.%]="barPercent(bucket.count, maxCount(s.genreDistribution))"></div>
+              <div class="score-track">
+                <div class="score-fill score-fill-muted" [style.width.%]="barPercent(bucket.count, maxCount(s.genreDistribution))"></div>
               </div>
-              <span style="text-align: right; color: var(--text-secondary);">{{ bucket.count }}</span>
+              <span class="film-meta" style="text-align: right;">{{ bucket.count }}</span>
             </div>
           }
         </div>
@@ -113,21 +120,20 @@ import { MovieStudioApiService } from '../../services/movie-studio-api.service';
 
     @if (plotTwins(); as twins) {
       <div class="card">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.85rem; flex-wrap: wrap; gap: 0.5rem;">
-          <div>
-            <div class="stat-label">Nearest Plot Twins in Catalog</div>
-            <div class="film-meta">Scanned {{ twins.pairsScanned | number }} pairwise vectors in {{ twins.elapsedMs }} ms</div>
-          </div>
+        <div style="margin-bottom: 0.8rem;">
+          <div class="section-label">Nearest Plot Twins</div>
+          <div class="film-meta">Scanned {{ twins.pairsScanned | number }} pairs in {{ twins.elapsedMs }} ms</div>
         </div>
 
-        <div style="display: grid; gap: 0.55rem;">
+        <div style="display: grid; gap: 0.45rem;">
           @for (pair of twins.pairs; track $index) {
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.65rem 0.85rem; background: var(--bg-elevated); border-radius: 10px; flex-wrap: wrap;">
-              <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
-                <span class="chip chip-emerald">{{ (pair.similarity * 100) | number:'1.1-1' }}%</span>
-                <button class="btn btn-sm" (click)="api.openFilmDetail(pair.filmA.filmId)">{{ pair.filmA.title }}</button>
-                <span class="film-meta">⟷</span>
-                <button class="btn btn-sm" (click)="api.openFilmDetail(pair.filmB.filmId)">{{ pair.filmB.title }}</button>
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.55rem 0.75rem; background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-sm); flex-wrap: wrap;">
+              <div class="action-group-inline">
+                <span class="pill pill-positive">{{ (pair.similarity * 100) | number:'1.1-1' }}%</span>
+                <div class="btn-group" role="group" aria-label="Plot twin pair">
+                  <button class="btn btn-sm" (click)="api.openFilmDetail(pair.filmA.filmId)">{{ pair.filmA.title }}</button>
+                  <button class="btn btn-sm" (click)="api.openFilmDetail(pair.filmB.filmId)">{{ pair.filmB.title }}</button>
+                </div>
               </div>
               <span class="film-meta">
                 {{ pair.filmA.categories.join('/') }} · {{ pair.filmB.categories.join('/') }}
@@ -142,6 +148,7 @@ import { MovieStudioApiService } from '../../services/movie-studio-api.service';
 export class AnalyticsPageComponent implements OnInit {
   readonly api = inject(MovieStudioApiService);
 
+  readonly loading = signal(false);
   readonly status = signal<EngineStatusResponse | null>(null);
   readonly plotTwins = signal<PlotTwinsResponse | null>(null);
   readonly benchmark = signal<SimdBenchmarkResponse | null>(null);
@@ -149,7 +156,14 @@ export class AnalyticsPageComponent implements OnInit {
   readonly reembedLoading = signal(false);
 
   ngOnInit(): void {
-    this.api.getEngineStatus().subscribe(s => this.status.set(s));
+    this.loading.set(true);
+    this.api.getEngineStatus().subscribe({
+      next: s => {
+        this.status.set(s);
+        this.loading.set(false);
+      },
+      error: () => this.loading.set(false)
+    });
     this.api.getPlotTwins(8).subscribe(t => this.plotTwins.set(t));
   }
 

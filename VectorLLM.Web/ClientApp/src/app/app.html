@@ -1,0 +1,60 @@
+<div class="app-shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">CM</div>
+      <div>
+        <div class="brand-title">CineMind Studio</div>
+        <div class="brand-sub">.NET 10 + Angular 21 LTS</div>
+      </div>
+    </div>
+
+    <nav class="nav-list">
+      <a class="nav-link" routerLink="/search" routerLinkActive="active">
+        <span>Hybrid AI Search</span>
+      </a>
+      <a class="nav-link" routerLink="/concierge" routerLinkActive="active">
+        <span>AI Concierge (RAG)</span>
+      </a>
+      <a class="nav-link" routerLink="/discovery" routerLinkActive="active">
+        <span>Vector Discovery Lab</span>
+      </a>
+      <a class="nav-link" routerLink="/for-you" routerLinkActive="active">
+        <span>For You &amp; Serendipity</span>
+      </a>
+      <a class="nav-link" routerLink="/galaxy" routerLinkActive="active">
+        <span>Clusters &amp; 2D Galaxy</span>
+      </a>
+      <a class="nav-link" routerLink="/profile" routerLinkActive="active">
+        <span>Watchlist &amp; Profile</span>
+        @if (api.engineStatus(); as s) {
+          <span class="nav-badge">{{ s.watchlistCount }}</span>
+        }
+      </a>
+      <a class="nav-link" routerLink="/analytics" routerLinkActive="active">
+        <span>Insights &amp; SIMD</span>
+      </a>
+    </nav>
+
+    @if (api.engineStatus(); as status) {
+      <div class="engine-card">
+        <div class="engine-pill" [class.demo]="status.isDemoMode">
+          <span class="status-dot"></span>
+          {{ status.isDemoMode ? 'Demo Mode' : 'SQL Server Sakila' }}
+        </div>
+        <div>{{ status.filmCount | number }} films · {{ status.vectorDimensions }}D vectors</div>
+        <div>Likes: {{ status.likedCount }} · Watchlist: {{ status.watchlistCount }}</div>
+        <div style="font-size: 0.72rem; color: var(--text-muted);">{{ status.conciergeProvider }}</div>
+      </div>
+    }
+  </aside>
+
+  <main class="main-area">
+    <router-outlet />
+  </main>
+</div>
+
+<app-film-detail-modal />
+
+@if (api.toast(); as message) {
+  <div class="toast">{{ message }}</div>
+}

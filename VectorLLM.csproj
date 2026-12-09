@@ -5,6 +5,7 @@
     <TargetFramework>net8.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <DefaultItemExcludes>$(DefaultItemExcludes);VectorLLM.Web/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>

@@ -3,4 +3,5 @@
     <File Path="appsettings.json" />
   </Folder>
   <Project Path="VectorLLM.csproj" />
+  <Project Path="VectorLLM.Web/VectorLLM.Web.csproj" />
 </Solution>

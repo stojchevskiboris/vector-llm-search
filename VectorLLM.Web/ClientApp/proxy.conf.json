@@ -1,0 +1,12 @@
+{
+  "/api": {
+    "target": "http://localhost:5210",
+    "secure": false,
+    "changeOrigin": true
+  },
+  "/swagger": {
+    "target": "http://localhost:5210",
+    "secure": false,
+    "changeOrigin": true
+  }
+}

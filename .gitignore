@@ -14,3 +14,9 @@ user-profile.json
 watchlist-export.md
 watchlist-export.json
 search-results.md
+
+# Angular frontend build & cache
+VectorLLM.Web/ClientApp/node_modules/
+VectorLLM.Web/ClientApp/dist/
+VectorLLM.Web/ClientApp/.angular/
+VectorLLM.Web/wwwroot/
